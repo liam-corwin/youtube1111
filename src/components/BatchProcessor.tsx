@@ -12,9 +12,10 @@ import { AnimatePresence } from "motion/react";
 interface BatchProcessorProps {
   inputText: string;
   setInputText: (text: string) => void;
+  onOpenSettings?: () => void;
 }
 
-export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps) {
+export function BatchProcessor({ inputText, setInputText, onOpenSettings }: BatchProcessorProps) {
   const [format, setFormat] = useState<AudioFormat>("mp3_best");
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -65,10 +66,6 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
 
         const ytProxy = getProxy();
         const headers: Record<string, string> = {};
-        if (ytCookies) {
-          headers['x-youtube-cookie'] = encodeURIComponent(ytCookies);
-          headers['x-youtube-cookie-encoding'] = 'uri';
-        }
         if (activeUA) {
           headers['x-youtube-user-agent'] = activeUA;
         }
@@ -100,20 +97,20 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
 
         // 2. Actually download audio
         const performDownload = async (useAlt = false): Promise<ArrayBuffer | null> => {
-          const downloadHeaders = { ...headers };
-          let attemptProxy = ytProxy;
-          if (useAlt) {
-            downloadHeaders['x-use-alternative-method'] = 'true';
-            downloadHeaders['x-youtube-user-agent'] = getActiveUserAgent(activeUA);
-            attemptProxy = getProxy(ytProxy);
-            if (attemptProxy) {
-              downloadHeaders['x-youtube-proxy'] = attemptProxy;
-            } else {
-              delete downloadHeaders['x-youtube-proxy'];
-            }
-          }
-          
-          const res = await fetch(`/api/audio?url=${encodeURIComponent(item.originalUrl)}`, { headers: downloadHeaders });
+          const attemptUA = useAlt ? getActiveUserAgent(activeUA) : activeUA;
+          const attemptProxy = useAlt ? getProxy(ytProxy) : ytProxy;
+
+          const res = await fetch('/api/audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: item.originalUrl,
+              proxy: attemptProxy || undefined,
+              cookie: ytCookies || undefined,
+              userAgent: attemptUA || undefined,
+              useAlternativeMethod: useAlt,
+            }),
+          });
           if (res.headers.get("x-proxy-failed") === "true" && attemptProxy) {
             markProxyFailed(attemptProxy);
           }
@@ -137,7 +134,9 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
               markProxyFailed(attemptProxy);
             }
             
-            if (!useAlt && (
+            const nextProxy = getProxy(attemptProxy);
+            const hasDifferentProxy = Boolean(nextProxy && nextProxy !== attemptProxy);
+            if (!useAlt && hasDifferentProxy && (
               errMsg.includes("bot detection") ||
               errMsg.includes("Proxy error") ||
               errMsg.includes("empty data") ||
@@ -153,7 +152,7 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
         try {
           audioBuffer = await performDownload(false);
         } catch (err: any) {
-           console.error("Download failed:", err.message);
+           console.warn("Download failed:", err.message);
            // Clean up the error message for the user
            let cleanMsg = err.message
              .split('\n')[0]
@@ -207,8 +206,8 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
       }
     };
 
-    // Run with concurrency of 3
-    const concurrency = 3;
+    // Run with concurrency of 2 to avoid triggering burst rate limits
+    const concurrency = 2;
     let i = 0;
     
     let successCount = 0;
@@ -391,9 +390,19 @@ export function BatchProcessor({ inputText, setInputText }: BatchProcessorProps)
                     <p className="text-[11px] text-red-800 font-bold uppercase tracking-wider">Solution:</p>
                     <p className="text-xs text-red-800 leading-relaxed">
                       1. <strong>User-Agent rotation</strong> is configured automatically across all browser presets.<br />
-                      2. Failed downloads automatically retry with a new User-Agent, proxy, and fallback extractors (<strong>Innertube</strong> &amp; <strong>ytdl-core</strong>).<br />
-                      3. If YouTube still blocks this IP, add working <strong>Proxies</strong> in Settings or provide optional browser <strong>Cookies</strong>.
+                      2. Failed downloads automatically try all fallback extractors (<strong>yt-dlp</strong>, <strong>Innertube</strong>, &amp; <strong>ytdl-core</strong>).<br />
+                      3. To resolve YouTube bot detection from this server IP, upload your exported <strong>cookies.txt</strong> or add a working <strong>Proxy</strong> in Settings.
                     </p>
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="mt-1 self-start inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold hover:bg-red-700 transition-colors"
+                      >
+                        <Settings2 className="w-3.5 h-3.5" />
+                        Open Settings
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Key, ShieldCheck, X } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Key, ShieldCheck, X, Upload, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { VerifySessionButton } from './VerifySessionButton';
 import { ProxySettings } from './ProxySettings';
@@ -12,6 +12,7 @@ export function SettingsPage() {
   const [customUA, setCustomUA] = useState("");
   const [proxies, setProxies] = useState<Proxy[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const savedCookies = localStorage.getItem("yt_cookies") || "";
@@ -44,6 +45,52 @@ export function SettingsPage() {
       localStorage.setItem("yt_user_agent", selectedUAs[0]);
     }
   }, [selectedUAs, isLoaded]);
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    localStorage.setItem("yt_cookies", cookies.trim());
+  }, [cookies, isLoaded]);
+
+  const countYoutubeCookies = (raw: string): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return 0;
+    if (trimmed.includes('\t') || trimmed.includes('# Netscape') || trimmed.includes('\n')) {
+      return trimmed
+        .split(/\r?\n/)
+        .filter((line) => {
+          const l = line.trim();
+          if (!l || (l.startsWith('#') && !l.startsWith('#HttpOnly_'))) return false;
+          const parts = (l.startsWith('#HttpOnly_') ? l.slice('#HttpOnly_'.length) : l).split('\t');
+          return parts.length >= 7 && (parts[0].toLowerCase().includes('youtube.com') || parts[0].toLowerCase().includes('google.com'));
+        }).length;
+    }
+    return trimmed.split(';').map((s) => s.trim()).filter((s) => s.includes('=')).length;
+  };
+
+  const handleCookieFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result.trim() : '';
+      if (!text) {
+        toast.error("The selected file is empty.");
+        return;
+      }
+      setCookies(text);
+      const count = countYoutubeCookies(text);
+      if (count > 0) {
+        toast.success(`Loaded ${count} YouTube cookie${count === 1 ? '' : 's'} from ${file.name}.`);
+      } else {
+        toast.success(`Loaded ${file.name}. Make sure it contains YouTube cookies.`);
+      }
+    };
+    reader.onerror = () => {
+      toast.error("Could not read the selected file.");
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const handleSave = () => {
     localStorage.setItem("yt_cookies", cookies.trim());
@@ -172,16 +219,55 @@ export function SettingsPage() {
             </div>
             
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Cookies (Optional)</label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="block text-sm font-medium text-slate-700">Cookies (Auto-saved)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".txt,text/plain"
+                    onChange={handleCookieFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold hover:bg-indigo-100 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload cookies.txt
+                  </button>
+                  {cookies.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCookies("");
+                        toast.success("Cookies cleared.");
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-semibold hover:bg-red-100 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
               <p className="text-xs text-slate-500 mb-2">
-                User-Agents are auto-set for you. Real session cookies belong to your browser login and cannot be auto-generated.
+                No server configuration needed. Upload your exported <code>cookies.txt</code> file or paste cookies below — saved automatically in your browser.
               </p>
               <textarea
                 value={cookies}
                 onChange={(e) => setCookies(e.target.value)}
-                placeholder="Optional: Paste cookies if rotating User-Agents and proxies is not enough..."
+                placeholder="Upload cookies.txt above, or paste Netscape cookies.txt / Cookie header here..."
                 className="w-full h-32 px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono text-sm resize-y"
               />
+              {cookies.trim() && (
+                <p className="mt-1.5 text-xs font-medium text-emerald-700">
+                  {countYoutubeCookies(cookies) > 0
+                    ? `${countYoutubeCookies(cookies)} YouTube cookie${countYoutubeCookies(cookies) === 1 ? '' : 's'} loaded and saved locally.`
+                    : "Cookie text saved locally (no YouTube domain entries detected yet)."}
+                </p>
+              )}
             </div>
           </div>
         </section>

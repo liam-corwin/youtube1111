@@ -22,15 +22,16 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
       const ytCookies = localStorage.getItem("yt_cookies") || "";
       const activeUA = getActiveUserAgent();
       const ytProxy = getProxy();
-      const headers: Record<string, string> = {};
-      if (ytCookies) {
-        headers['x-youtube-cookie'] = encodeURIComponent(ytCookies);
-        headers['x-youtube-cookie-encoding'] = 'uri';
-      }
-      if (activeUA) headers['x-youtube-user-agent'] = activeUA;
-      if (ytProxy) headers['x-youtube-proxy'] = ytProxy;
-
-      const res = await fetch(`/api/audio?url=${encodeURIComponent(item.originalUrl)}`, { headers });
+      const res = await fetch('/api/audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: item.originalUrl,
+          proxy: ytProxy || undefined,
+          cookie: ytCookies || undefined,
+          userAgent: activeUA || undefined,
+        }),
+      });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `HTTP error ${res.status}`);

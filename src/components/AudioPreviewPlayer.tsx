@@ -36,19 +36,23 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
           const ytCookies = localStorage.getItem("yt_cookies") || "";
           const activeUA = getActiveUserAgent();
           const ytProxy = getProxy();
-          const headers: Record<string, string> = {};
-          if (ytCookies) {
-            headers['x-youtube-cookie'] = encodeURIComponent(ytCookies);
-            headers['x-youtube-cookie-encoding'] = 'uri';
+          let res: Response;
+          if (url.startsWith('/api/audio?')) {
+            const parsed = new URL(url, window.location.origin);
+            const targetUrl = parsed.searchParams.get('url') || '';
+            res = await fetch('/api/audio', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: targetUrl,
+                proxy: ytProxy || undefined,
+                cookie: ytCookies || undefined,
+                userAgent: activeUA || undefined,
+              }),
+            });
+          } else {
+            res = await fetch(url);
           }
-          if (activeUA) {
-            headers['x-youtube-user-agent'] = activeUA;
-          }
-          if (ytProxy) {
-            headers['x-youtube-proxy'] = ytProxy;
-          }
-
-          const res = await fetch(url, { headers });
           if (!res.ok) {
             const errorData = await res.json().catch(() => ({}));
             throw new Error(errorData.error || `HTTP error ${res.status}`);

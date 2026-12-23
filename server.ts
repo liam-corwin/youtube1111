@@ -68,7 +68,13 @@ function extractCookieHeader(rawCookie?: string): string | undefined {
 
 function createAgent(proxyUrl: string) {
   const normalized = normalizeProxyUrl(proxyUrl);
-  if (normalized.startsWith('socks4://') || normalized.startsWith('socks5://') || normalized.startsWith('socks://')) {
+  if (
+    normalized.startsWith('socks4://') ||
+    normalized.startsWith('socks4a://') ||
+    normalized.startsWith('socks5://') ||
+    normalized.startsWith('socks5h://') ||
+    normalized.startsWith('socks://')
+  ) {
     return new SocksProxyAgent(normalized);
   }
   return new HttpsProxyAgent(normalized);
@@ -257,7 +263,7 @@ function classifyDownloadError(raw: string): string {
     lower.includes("sign in to confirm") ||
     lower.includes("login_required")
   ) {
-    return "YouTube bot detection triggered. Try rotating User-Agent or using a working proxy.";
+    return "YouTube bot detection triggered. Upload cookies.txt or add a working proxy in Settings.";
   }
 
   if (
@@ -275,6 +281,10 @@ function classifyDownloadError(raw: string): string {
 
   if (lower.includes("no such format found") || lower.includes("no downloadable audio format")) {
     return "No downloadable audio format was returned by YouTube for this video.";
+  }
+
+  if (lower.includes("no valid url to decipher")) {
+    return "YouTube returned an undecipherable stream URL. Add cookies or a working proxy to bypass restrictions.";
   }
 
   if (lower.includes("error when parsing watch.html") || lower.includes("could not parse")) {
@@ -318,7 +328,11 @@ function getErrorPriority(raw: string): number {
   if (lower.includes("429") || lower.includes("too many requests")) {
     return 70;
   }
-  if (lower.includes("error when parsing watch.html") || lower.includes("no such format found")) {
+  if (
+    lower.includes("error when parsing watch.html") ||
+    lower.includes("no such format found") ||
+    lower.includes("no valid url to decipher")
+  ) {
     return 20;
   }
   if (lower.includes("enoent") || lower.includes("binary not found")) {
@@ -421,10 +435,17 @@ async function tryYtDlp(
 
   let tempCookieFile: string | null = null;
   if (opts.cookie) {
-    const looksNetscape = opts.cookie.includes('\t') || opts.cookie.includes('# Netscape');
+    const looksNetscape = opts.cookie.includes('\t') || opts.cookie.includes('# Netscape') || opts.cookie.includes('\n');
     if (looksNetscape) {
+      let normalizedCookies = opts.cookie.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if (!normalizedCookies.startsWith('# Netscape')) {
+        normalizedCookies = `# Netscape HTTP Cookie File\n${normalizedCookies}`;
+      }
+      if (!normalizedCookies.endsWith('\n')) {
+        normalizedCookies += '\n';
+      }
       tempCookieFile = path.join(os.tmpdir(), `yt-cookies-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-      fs.writeFileSync(tempCookieFile, opts.cookie, 'utf8');
+      fs.writeFileSync(tempCookieFile, normalizedCookies, 'utf8');
       args.push('--cookies', tempCookieFile);
     } else {
       args.push('--add-header', `Cookie:${opts.cookie}`);
@@ -497,9 +518,6 @@ async function tryInnertube(
   const yt = await getInnertube(opts.proxy, opts.userAgent, extractCookieHeader(opts.cookie));
 
   const clients: Array<'ANDROID' | 'IOS' | 'TV' | 'MWEB' | 'WEB'> = ['ANDROID', 'IOS', 'TV', 'MWEB', 'WEB'];
-  let usableInfo: any = null;
-  let chosenFormat: any = null;
-  let chosenType: 'audio' | 'video+audio' = 'audio';
   let lastReason = "Streaming data not available";
 
   for (const client of clients) {
@@ -507,22 +525,28 @@ async function tryInnertube(
       const info = await yt.getBasicInfo(videoId, { client });
       const status = info.playability_status?.status;
       if (status === 'OK' && info.streaming_data) {
-        let candidate: any = null;
-        let candidateType: 'audio' | 'video+audio' = 'audio';
-        try {
-          candidate = info.chooseFormat({ type: 'audio', quality: 'best', format: 'any' });
-        } catch {}
-        if (!candidate) {
+        const attempts: Array<'audio' | 'video+audio'> = ['audio', 'video+audio'];
+        for (const formatType of attempts) {
+          let candidate: any = null;
           try {
-            candidate = info.chooseFormat({ type: 'video+audio', quality: 'best', format: 'any' });
-            candidateType = 'video+audio';
+            candidate = info.chooseFormat({ type: formatType, quality: 'best', format: 'any' });
           } catch {}
-        }
-        if (candidate) {
-          usableInfo = info;
-          chosenFormat = candidate;
-          chosenType = candidateType;
-          break;
+          if (!candidate) continue;
+          const hasLocator = Boolean(candidate.url || candidate.signature_cipher || candidate.cipher);
+          if (!hasLocator) continue;
+          try {
+            const stream = await info.download({
+              itag: candidate.itag,
+              type: formatType,
+              quality: 'best',
+              format: 'any',
+            });
+            await streamToResponse(stream, res);
+            return;
+          } catch (dlErr: any) {
+            lastReason = dlErr?.message || lastReason;
+            if (res.headersSent || res.destroyed) return;
+          }
         }
       }
       if (info.playability_status?.reason) {
@@ -532,21 +556,11 @@ async function tryInnertube(
       }
     } catch (err: any) {
       lastReason = err?.message || lastReason;
+      if (res.headersSent || res.destroyed) return;
     }
   }
 
-  if (!usableInfo || !chosenFormat) {
-    throw new Error(lastReason);
-  }
-
-  const stream = await usableInfo.download({
-    itag: chosenFormat.itag,
-    type: chosenType,
-    quality: 'best',
-    format: 'any',
-  });
-
-  await streamToResponse(stream, res);
+  throw new Error(lastReason);
 }
 
 async function tryYtdlCore(
@@ -613,7 +627,7 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
 
   app.get("/api/test-proxy", async (req, res) => {
     try {
@@ -624,15 +638,16 @@ async function startServer() {
       const normalizedProxy = normalizeProxyUrl(proxyUrl);
       try {
         const parsedProxy = new URL(normalizedProxy);
-        if (!['http:', 'https:', 'socks4:', 'socks5:', 'socks:'].includes(parsedProxy.protocol)) {
+        if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:', 'socks:'].includes(parsedProxy.protocol)) {
           return res.status(400).json({ error: "Unsupported proxy protocol" });
         }
       } catch {
         return res.status(400).json({ error: "Invalid proxy URL format" });
       }
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const agent = createAgent(proxyUrl);
+      const connectivityController = new AbortController();
+      const connectivityTimeout = setTimeout(() => connectivityController.abort(), 8000);
 
       const startTime = Date.now();
       let speed = 0;
@@ -644,23 +659,25 @@ async function startServer() {
       try {
         // Step 1: Basic connectivity test to a very reliable endpoint
         const connectivityResponse = await nodeFetch("http://www.google.com", {
-          agent: createAgent(proxyUrl),
-          signal: controller.signal,
+          agent,
+          signal: connectivityController.signal,
           method: 'HEAD' // Fast check
         } as any);
+        clearTimeout(connectivityTimeout);
 
         if (!connectivityResponse.ok) {
-          clearTimeout(timeout);
-          return res.status(500).json({ error: "Proxy connection failed (reliable target unreachable)" });
+          return res.status(502).json({ error: "Proxy connection failed (target unreachable)." });
         }
-        
+
         speed = Date.now() - startTime;
 
-        // Step 2: Try to get metadata (best effort, don't fail if this specific site is blocked/down)
+        // Step 2: Best-effort IP metadata lookup with its own short timeout
+        const metaController = new AbortController();
+        const metaTimeout = setTimeout(() => metaController.abort(), 3000);
         try {
           const metaResponse = await nodeFetch("http://ip-api.com/json", {
-            agent: createAgent(proxyUrl),
-            signal: controller.signal
+            agent,
+            signal: metaController.signal
           } as any);
 
           if (metaResponse.ok) {
@@ -670,27 +687,42 @@ async function startServer() {
             isp = data.isp || isp;
             query = data.query || query;
           }
-        } catch (metaError) {
-          console.warn("Metadata fetch failed for proxy:", proxyUrl, (metaError as Error).message);
+        } catch {
+          // Best-effort metadata lookup; ignore timeouts or blocked ip-api responses
+        } finally {
+          clearTimeout(metaTimeout);
         }
 
-        clearTimeout(timeout);
-        res.json({ 
-          status: "ok", 
+        return res.json({
+          status: "ok",
           speed,
           country,
           city,
           isp,
           query
         });
-
-      } catch (error) {
-        clearTimeout(timeout);
-        throw error; // Let the outer catch handle it
+      } catch (error: any) {
+        clearTimeout(connectivityTimeout);
+        const isTimeout = error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("aborted");
+        if (isTimeout) {
+          console.log(`[test-proxy] Timed out for ${normalizedProxy}`);
+          return res.status(504).json({ error: "Proxy connection timed out after 8 seconds." });
+        }
+        const rawMsg = error?.message || "Connection failed";
+        const lowerMsg = rawMsg.toLowerCase();
+        let friendlyMsg = `Proxy connection failed: ${rawMsg}`;
+        if (lowerMsg.includes("rejected connection")) {
+          friendlyMsg = "Proxy rejected the connection (it may be offline, full, or blocking this target).";
+        } else if (lowerMsg.includes("econnrefused")) {
+          friendlyMsg = "Proxy refused the connection (host/port offline).";
+        } else if (lowerMsg.includes("enotfound")) {
+          friendlyMsg = "Proxy hostname could not be resolved.";
+        }
+        return res.status(502).json({ error: friendlyMsg });
       }
-    } catch (error) {
-      console.error("Proxy test error:", error);
-      res.status(500).json({ error: "Proxy connection failed: " + (error as Error).message });
+    } catch (error: any) {
+      console.log("[test-proxy] Unexpected error:", error?.message || error);
+      res.status(500).json({ error: "Proxy test failed: " + (error?.message || "Unknown error") });
     }
   });
 
@@ -924,17 +956,25 @@ async function startServer() {
     }
   });
 
-  app.get("/api/audio", async (req, res) => {
+  const handleAudioRequest = async (
+    req: express.Request,
+    res: express.Response,
+    params: {
+      url?: string;
+      proxy?: string;
+      cookie?: string;
+      userAgent?: string;
+      useAlt?: boolean;
+    }
+  ) => {
     try {
-      const url = req.query.url;
-      const proxyHeader = typeof req.headers['x-youtube-proxy'] === 'string' ? req.headers['x-youtube-proxy'].trim() : '';
-      const rawCookieHeader = typeof req.headers['x-youtube-cookie'] === 'string' ? req.headers['x-youtube-cookie'] : '';
-      const cookieEncoding = typeof req.headers['x-youtube-cookie-encoding'] === 'string' ? req.headers['x-youtube-cookie-encoding'].trim() : undefined;
-      const cookieHeader = decodeCookieHeader(rawCookieHeader, cookieEncoding);
-      const uaHeader = typeof req.headers['x-youtube-user-agent'] === 'string' ? req.headers['x-youtube-user-agent'].trim() : '';
-      const useAlt = req.headers['x-use-alternative-method'] === 'true';
+      const url = typeof params.url === 'string' ? params.url.trim() : '';
+      const proxyHeader = typeof params.proxy === 'string' ? params.proxy.trim() : '';
+      const cookieHeader = typeof params.cookie === 'string' ? params.cookie.trim() : '';
+      const uaHeader = typeof params.userAgent === 'string' ? params.userAgent.trim() : '';
+      const useAlt = Boolean(params.useAlt);
 
-      if (!url || typeof url !== "string") {
+      if (!url) {
         return res.status(400).json({ error: "Missing or invalid URL" });
       }
 
@@ -977,7 +1017,7 @@ async function startServer() {
               bestErr = msg;
               bestPriority = priority;
             }
-            console.log(`[${strategy.name}] skipped:`, msg.split('\n')[0]);
+            console.log(`[${strategy.name}] skipped:`, classifyDownloadError(msg));
             if (res.headersSent || res.destroyed) {
               if (!res.writableEnded) res.end();
               return { done: true, lastErr: bestErr, sawProxyError };
@@ -1011,6 +1051,29 @@ async function startServer() {
         res.end();
       }
     }
+  };
+
+  app.get("/api/audio", async (req, res) => {
+    const rawCookieHeader = typeof req.headers['x-youtube-cookie'] === 'string' ? req.headers['x-youtube-cookie'] : '';
+    const cookieEncoding = typeof req.headers['x-youtube-cookie-encoding'] === 'string' ? req.headers['x-youtube-cookie-encoding'].trim() : undefined;
+    await handleAudioRequest(req, res, {
+      url: typeof req.query.url === 'string' ? req.query.url : undefined,
+      proxy: typeof req.headers['x-youtube-proxy'] === 'string' ? req.headers['x-youtube-proxy'] : undefined,
+      cookie: decodeCookieHeader(rawCookieHeader, cookieEncoding),
+      userAgent: typeof req.headers['x-youtube-user-agent'] === 'string' ? req.headers['x-youtube-user-agent'] : undefined,
+      useAlt: req.headers['x-use-alternative-method'] === 'true',
+    });
+  });
+
+  app.post("/api/audio", async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    await handleAudioRequest(req, res, {
+      url: typeof body.url === 'string' ? body.url : (typeof req.query.url === 'string' ? req.query.url : undefined),
+      proxy: typeof body.proxy === 'string' ? body.proxy : undefined,
+      cookie: typeof body.cookie === 'string' ? body.cookie : undefined,
+      userAgent: typeof body.userAgent === 'string' ? body.userAgent : undefined,
+      useAlt: body.useAlternativeMethod === true,
+    });
   });
 
   // Vite middleware for development

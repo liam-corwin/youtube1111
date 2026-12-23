@@ -80,7 +80,7 @@ export default function App() {
 
       {/* Main Content Layout */}
       <main className="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full bg-white border border-slate-200 rounded-2xl mb-8 shadow-sm">
-        {activeTab === 'batch' && <BatchProcessor inputText={batchInput} setInputText={setBatchInput} />}
+        {activeTab === 'batch' && <BatchProcessor inputText={batchInput} setInputText={setBatchInput} onOpenSettings={() => setActiveTab('settings')} />}
         {activeTab === 'extractor' && <ChannelExtractor onSendToBatch={handleSendToBatch} />}
         {activeTab === 'history' && <HistoryView />}
         {activeTab === 'privacy' && <PrivacyPolicy />}
