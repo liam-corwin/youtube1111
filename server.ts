@@ -273,12 +273,58 @@ function classifyDownloadError(raw: string): string {
     return "yt-dlp binary is missing on the server and fallback extractors failed.";
   }
 
+  if (lower.includes("no such format found") || lower.includes("no downloadable audio format")) {
+    return "No downloadable audio format was returned by YouTube for this video.";
+  }
+
+  if (lower.includes("error when parsing watch.html") || lower.includes("could not parse")) {
+    return "YouTube changed its page format or blocked the request. Try again or use a working proxy/cookies.";
+  }
+
+  if (lower.includes("429") || lower.includes("too many requests")) {
+    return "YouTube rate limit reached. Wait a moment or rotate your proxy and User-Agent.";
+  }
+
   const firstMeaningful = msg
     .split('\n')
     .map(l => l.trim())
     .find(l => l.length > 0) || "Failed to download audio";
 
   return firstMeaningful.replace(/^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/i, '').trim();
+}
+
+function getErrorPriority(raw: string): number {
+  const lower = (raw || "").toLowerCase();
+  if (
+    lower.includes("403") ||
+    lower.includes("confirm you’re not a bot") ||
+    lower.includes("confirm you're not a bot") ||
+    lower.includes("sign in to confirm") ||
+    lower.includes("login_required")
+  ) {
+    return 100;
+  }
+  if (isProxyConnectionError(lower)) {
+    return 90;
+  }
+  if (
+    lower.includes("video unavailable") ||
+    lower.includes("private video") ||
+    lower.includes("unplayable") ||
+    lower.includes("age-restricted")
+  ) {
+    return 80;
+  }
+  if (lower.includes("429") || lower.includes("too many requests")) {
+    return 70;
+  }
+  if (lower.includes("error when parsing watch.html") || lower.includes("no such format found")) {
+    return 20;
+  }
+  if (lower.includes("enoent") || lower.includes("binary not found")) {
+    return 10;
+  }
+  return 50;
 }
 
 async function streamToResponse(stream: any, res: express.Response): Promise<number> {
@@ -452,6 +498,8 @@ async function tryInnertube(
 
   const clients: Array<'ANDROID' | 'IOS' | 'TV' | 'MWEB' | 'WEB'> = ['ANDROID', 'IOS', 'TV', 'MWEB', 'WEB'];
   let usableInfo: any = null;
+  let chosenFormat: any = null;
+  let chosenType: 'audio' | 'video+audio' = 'audio';
   let lastReason = "Streaming data not available";
 
   for (const client of clients) {
@@ -459,8 +507,23 @@ async function tryInnertube(
       const info = await yt.getBasicInfo(videoId, { client });
       const status = info.playability_status?.status;
       if (status === 'OK' && info.streaming_data) {
-        usableInfo = info;
-        break;
+        let candidate: any = null;
+        let candidateType: 'audio' | 'video+audio' = 'audio';
+        try {
+          candidate = info.chooseFormat({ type: 'audio', quality: 'best', format: 'any' });
+        } catch {}
+        if (!candidate) {
+          try {
+            candidate = info.chooseFormat({ type: 'video+audio', quality: 'best', format: 'any' });
+            candidateType = 'video+audio';
+          } catch {}
+        }
+        if (candidate) {
+          usableInfo = info;
+          chosenFormat = candidate;
+          chosenType = candidateType;
+          break;
+        }
       }
       if (info.playability_status?.reason) {
         lastReason = info.playability_status.reason;
@@ -472,18 +535,13 @@ async function tryInnertube(
     }
   }
 
-  if (!usableInfo) {
+  if (!usableInfo || !chosenFormat) {
     throw new Error(lastReason);
   }
 
-  const format = usableInfo.chooseFormat({ type: 'audio', quality: 'best', format: 'any' });
-  if (!format) {
-    throw new Error("No suitable audio format found.");
-  }
-
   const stream = await usableInfo.download({
-    itag: format.itag,
-    type: 'audio',
+    itag: chosenFormat.itag,
+    type: chosenType,
     quality: 'best',
     format: 'any',
   });
@@ -514,11 +572,38 @@ async function tryYtdlCore(
     }
   }
 
-  const stream = ytdl(url, {
-    filter: 'audioonly',
-    quality: 'highestaudio',
+  const requestOpts = {
     requestOptions: { headers },
     ...(agent ? { agent } : {}),
+  };
+
+  const info = await ytdl.getInfo(url, requestOpts);
+  const allFormats = Array.isArray(info.formats) ? info.formats : [];
+  const audioOnly = ytdl.filterFormats(allFormats, 'audioonly');
+
+  let chosenFormat: any = null;
+  if (audioOnly.length > 0) {
+    try {
+      chosenFormat = ytdl.chooseFormat(audioOnly, { quality: 'highestaudio' });
+    } catch {
+      chosenFormat = [...audioOnly].sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0))[0];
+    }
+  }
+
+  if (!chosenFormat) {
+    const withAudio = allFormats.filter((f: any) => f.hasAudio && f.url);
+    if (withAudio.length > 0) {
+      chosenFormat = withAudio.sort((a: any, b: any) => (b.audioBitrate || 0) - (a.audioBitrate || 0))[0];
+    }
+  }
+
+  if (!chosenFormat) {
+    throw new Error("No downloadable audio format available for this video.");
+  }
+
+  const stream = ytdl.downloadFromInfo(info, {
+    format: chosenFormat,
+    ...requestOpts,
   });
 
   await streamToResponse(stream, res);
@@ -876,25 +961,30 @@ async function startServer() {
       };
 
       const runStrategies = async (runOpts: typeof opts) => {
-        let lastErr = "Failed to download audio.";
+        let bestErr = "Failed to download audio.";
+        let bestPriority = -1;
         let sawProxyError = false;
         for (const strategy of buildStrategies(runOpts)) {
-          if (res.headersSent || res.destroyed) return { done: true, lastErr, sawProxyError };
+          if (res.headersSent || res.destroyed) return { done: true, lastErr: bestErr, sawProxyError };
           try {
             await strategy.run();
             return { done: true, lastErr: "", sawProxyError };
           } catch (err: any) {
             const msg = err?.message || "Failed to download audio.";
             if (isProxyConnectionError(msg)) sawProxyError = true;
-            lastErr = msg;
+            const priority = getErrorPriority(msg);
+            if (priority >= bestPriority) {
+              bestErr = msg;
+              bestPriority = priority;
+            }
             console.log(`[${strategy.name}] skipped:`, msg.split('\n')[0]);
             if (res.headersSent || res.destroyed) {
               if (!res.writableEnded) res.end();
-              return { done: true, lastErr, sawProxyError };
+              return { done: true, lastErr: bestErr, sawProxyError };
             }
           }
         }
-        return { done: false, lastErr, sawProxyError };
+        return { done: false, lastErr: bestErr, sawProxyError };
       };
 
       let result = await runStrategies(opts);
