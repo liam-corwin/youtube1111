@@ -1,0 +1,8 @@
+{
+  "name": "YouTube to MP3 Bulk Downloader",
+  "description": "Download multiple YouTube videos at once and convert them instantly to high‑quality MP3 files. Fast, secure, and easy to use — perfect for saving playlists, lectures, or music collections in bulk.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

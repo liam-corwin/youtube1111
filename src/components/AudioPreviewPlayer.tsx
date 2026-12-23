@@ -1,0 +1,121 @@
+import React, { useState, useRef, useEffect } from "react";
+import { Play, Square, Loader2 } from "lucide-react";
+import toast from "react-hot-toast";
+import { getProxy } from "../lib/proxy";
+import { getActiveUserAgent } from "../lib/userAgents";
+
+interface AudioPreviewPlayerProps {
+  url?: string;
+}
+
+export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlayerProps) {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isAudioLoading, setIsAudioLoading] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+      }
+    };
+  }, []);
+
+  const handlePlayToggle = async () => {
+    if (isPlaying) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      }
+      setIsPlaying(false);
+    } else {
+      if (!audioRef.current) {
+        setIsAudioLoading(true);
+        try {
+          const ytCookies = localStorage.getItem("yt_cookies") || "";
+          const activeUA = getActiveUserAgent();
+          const ytProxy = getProxy();
+          const headers: Record<string, string> = {};
+          if (ytCookies) {
+            headers['x-youtube-cookie'] = encodeURIComponent(ytCookies);
+            headers['x-youtube-cookie-encoding'] = 'uri';
+          }
+          if (activeUA) {
+            headers['x-youtube-user-agent'] = activeUA;
+          }
+          if (ytProxy) {
+            headers['x-youtube-proxy'] = ytProxy;
+          }
+
+          const res = await fetch(url, { headers });
+          if (!res.ok) {
+            const errorData = await res.json().catch(() => ({}));
+            throw new Error(errorData.error || `HTTP error ${res.status}`);
+          }
+
+          const contentType = res.headers.get("content-type");
+          if (contentType && !contentType.includes("audio") && !contentType.includes("octet-stream")) {
+             // If we got something that isn't audio (like JSON or HTML), it's probably an error that wasn't caught by !res.ok
+             const text = await res.text();
+             if (text.includes("error")) {
+                try {
+                  const json = JSON.parse(text);
+                  throw new Error(json.error || "Unknown server error");
+                } catch(e) {
+                  throw new Error("Invalid audio response from server");
+                }
+             }
+             throw new Error("Received non-audio content from server");
+          }
+
+          const blob = await res.blob();
+          if (blob.size < 1000) {
+            throw new Error("Server returned empty audio data.");
+          }
+          const objectUrl = URL.createObjectURL(blob);
+          audioRef.current = new Audio(objectUrl);
+          audioRef.current.oncanplaythrough = () => setIsAudioLoading(false);
+          audioRef.current.onended = () => setIsPlaying(false);
+          
+          await audioRef.current.play();
+          setIsPlaying(true);
+        } catch (err: any) {
+          console.error("Audio preview fetch error:", err.message);
+          if (err.message.includes("bot detection")) {
+            toast.error("Bot verification triggered. Try rotating User-Agent or using a working proxy.");
+          } else {
+            toast.error(`Audio preview failed: ${err.message}`);
+          }
+        } finally {
+          setIsAudioLoading(false);
+        }
+      } else {
+        setIsAudioLoading(true);
+        audioRef.current.play().then(() => {
+          setIsPlaying(true);
+          setIsAudioLoading(false);
+        }).catch(err => {
+          console.error("Audio playback error:", err);
+          setIsAudioLoading(false);
+        });
+      }
+    }
+  };
+
+  return (
+    <button 
+      onClick={handlePlayToggle}
+      className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition-colors shrink-0"
+      title={isPlaying ? "Stop Preview" : "Play Preview"}
+    >
+      {isAudioLoading ? (
+         <Loader2 className="w-4 h-4 animate-spin" />
+      ) : isPlaying ? (
+         <Square className="w-4 h-4 fill-current" />
+      ) : (
+         <Play className="w-4 h-4 fill-current" />
+      )}
+    </button>
+  );
+}
