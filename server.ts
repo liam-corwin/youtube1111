@@ -105,6 +105,13 @@ function isProxyConnectionError(raw: string): boolean {
     lower.includes("tunnel connection failed") ||
     lower.includes("proxyerror") ||
     lower.includes("proxy connection") ||
+    lower.includes("rejected connection") ||
+    lower.includes("socks5 proxy") ||
+    lower.includes("socks4 proxy") ||
+    lower.includes("socks proxy") ||
+    lower.includes("unable to connect to proxy") ||
+    lower.includes("transporterror") ||
+    lower.includes("timed out") ||
     lower.includes("connect response") ||
     lower.includes("econnreset") ||
     lower.includes("econnrefused") ||
@@ -235,7 +242,7 @@ async function getInnertube(proxyUrl?: string, userAgent?: string, cookie?: stri
   return await Innertube.create(options);
 }
 
-function classifyDownloadError(raw: string): string {
+function classifyDownloadError(raw: string, usedProxy = false): string {
   let msg = (raw || "Failed to download audio").trim();
 
   if (msg.includes("The command spawned as")) {
@@ -244,16 +251,15 @@ function classifyDownloadError(raw: string): string {
   }
 
   const lower = msg.toLowerCase();
-  if (
-    lower.includes("tunnel connection failed") ||
-    lower.includes("proxyerror") ||
-    lower.includes("proxy connection") ||
-    lower.includes("connect response") ||
-    lower.includes("econnreset") ||
-    lower.includes("econnrefused") ||
-    lower.includes("socket hang up")
-  ) {
-    return "Proxy error: Failed to connect to YouTube through the configured proxy.";
+  if (isProxyConnectionError(lower)) {
+    const explicitlyProxy =
+      lower.includes("proxy") ||
+      lower.includes("tunnel connection failed") ||
+      lower.includes("socks");
+    if (usedProxy || explicitlyProxy) {
+      return "Proxy error: Failed to connect to YouTube through the configured proxy.";
+    }
+    return "Connection timed out or dropped while contacting YouTube. Please try again.";
   }
 
   if (
@@ -431,6 +437,8 @@ async function tryYtDlp(
 
   if (opts.proxy) {
     args.push('--proxy', normalizeProxyUrl(opts.proxy));
+    args.push('--socket-timeout', '8');
+    args.push('--retries', '1');
   }
 
   let tempCookieFile: string | null = null;
@@ -645,9 +653,10 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid proxy URL format" });
       }
 
+      const fastMode = req.query.fast === '1' || req.query.fast === 'true';
       const agent = createAgent(proxyUrl);
       const connectivityController = new AbortController();
-      const connectivityTimeout = setTimeout(() => connectivityController.abort(), 8000);
+      const connectivityTimeout = setTimeout(() => connectivityController.abort(), 3500);
 
       const startTime = Date.now();
       let speed = 0;
@@ -671,26 +680,28 @@ async function startServer() {
 
         speed = Date.now() - startTime;
 
-        // Step 2: Best-effort IP metadata lookup with its own short timeout
-        const metaController = new AbortController();
-        const metaTimeout = setTimeout(() => metaController.abort(), 3000);
-        try {
-          const metaResponse = await nodeFetch("http://ip-api.com/json", {
-            agent,
-            signal: metaController.signal
-          } as any);
+        // Step 2: Best-effort IP metadata lookup (skipped in fast bulk mode)
+        if (!fastMode) {
+          const metaController = new AbortController();
+          const metaTimeout = setTimeout(() => metaController.abort(), 1500);
+          try {
+            const metaResponse = await nodeFetch("http://ip-api.com/json", {
+              agent,
+              signal: metaController.signal
+            } as any);
 
-          if (metaResponse.ok) {
-            const data = await metaResponse.json();
-            country = data.country || country;
-            city = data.city || city;
-            isp = data.isp || isp;
-            query = data.query || query;
+            if (metaResponse.ok) {
+              const data = await metaResponse.json();
+              country = data.country || country;
+              city = data.city || city;
+              isp = data.isp || isp;
+              query = data.query || query;
+            }
+          } catch {
+            // Best-effort metadata lookup; ignore timeouts or blocked ip-api responses
+          } finally {
+            clearTimeout(metaTimeout);
           }
-        } catch {
-          // Best-effort metadata lookup; ignore timeouts or blocked ip-api responses
-        } finally {
-          clearTimeout(metaTimeout);
         }
 
         return res.json({
@@ -706,7 +717,7 @@ async function startServer() {
         const isTimeout = error?.name === "AbortError" || String(error?.message || "").toLowerCase().includes("aborted");
         if (isTimeout) {
           console.log(`[test-proxy] Timed out for ${normalizedProxy}`);
-          return res.status(504).json({ error: "Proxy connection timed out after 8 seconds." });
+          return res.status(504).json({ error: "Proxy connection timed out after 3.5 seconds." });
         }
         const rawMsg = error?.message || "Connection failed";
         const lowerMsg = rawMsg.toLowerCase();
@@ -1017,10 +1028,13 @@ async function startServer() {
               bestErr = msg;
               bestPriority = priority;
             }
-            console.log(`[${strategy.name}] skipped:`, classifyDownloadError(msg));
+            console.log(`[${strategy.name}] skipped:`, classifyDownloadError(msg, Boolean(runOpts.proxy)));
             if (res.headersSent || res.destroyed) {
               if (!res.writableEnded) res.end();
               return { done: true, lastErr: bestErr, sawProxyError };
+            }
+            if (runOpts.proxy && sawProxyError) {
+              break;
             }
           }
         }
@@ -1030,23 +1044,25 @@ async function startServer() {
       let result = await runStrategies(opts);
       if (result.done) return;
 
+      let finalUsedProxy = Boolean(opts.proxy);
       // If the configured proxy failed to connect, notify client and fall back to a direct connection
       if (opts.proxy && result.sawProxyError && !res.headersSent && !res.destroyed) {
         res.setHeader("X-Proxy-Failed", "true");
         console.log(`[audio] Proxy ${normalizeProxyUrl(opts.proxy)} failed, retrying directly...`);
+        finalUsedProxy = false;
         result = await runStrategies({ ...opts, proxy: undefined });
         if (result.done) return;
       }
 
       if (!res.headersSent) {
-        res.status(500).json({ error: classifyDownloadError(result.lastErr) });
+        res.status(500).json({ error: classifyDownloadError(result.lastErr, finalUsedProxy) });
       } else if (!res.writableEnded) {
         res.end();
       }
     } catch (error) {
       console.error("Audio fetch error:", error);
       if (!res.headersSent) {
-        res.status(500).json({ error: classifyDownloadError((error as Error).message) });
+        res.status(500).json({ error: classifyDownloadError((error as Error).message, false) });
       } else if (!res.writableEnded) {
         res.end();
       }

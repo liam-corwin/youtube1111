@@ -91,10 +91,10 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
     setIsBulkModalOpen(false);
   };
 
-  const testProxy = async (proxy: Proxy, silent = false): Promise<boolean> => {
-    setTestingId(proxy.id);
+  const testProxy = async (proxy: Proxy, silent = false, fast = false): Promise<boolean> => {
+    if (!silent) setTestingId(proxy.id);
     try {
-      const res = await fetch(`/api/test-proxy?url=${encodeURIComponent(proxy.url)}`);
+      const res = await fetch(`/api/test-proxy?url=${encodeURIComponent(proxy.url)}${fast ? '&fast=1' : ''}`);
       const data = await res.json().catch(() => ({}));
       
       if (res.ok) {
@@ -102,7 +102,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
           ...p, 
           status: 'working', 
           speed: data.speed, 
-          country: data.country 
+          country: data.country && data.country !== 'Unknown' ? data.country : p.country
         } : p));
         if (!silent) {
           toast.success(`Working (${data.country || 'Unknown'}, ${data.speed ?? '?'}ms)`);
@@ -122,41 +122,45 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
       }
       return false;
     } finally {
-      setTestingId(null);
+      if (!silent) setTestingId(null);
     }
   };
 
   const testAllProxies = async () => {
     if (proxies.length === 0) return;
     setIsBulkTesting(true);
-    setTestingProgress({ current: 0, total: proxies.length, working: 0, failed: 0 });
+    const snapshot = [...proxies];
+    setTestingProgress({ current: 0, total: snapshot.length, working: 0, failed: 0 });
     
-    toast.loading(`Testing ${proxies.length} proxies...`, { id: 'bulk-test' });
+    toast.loading(`Testing ${snapshot.length} proxies...`, { id: 'bulk-test' });
 
-    const outcomes: { id: string, success: boolean }[] = [];
-    
-    // Process 1-by-1 for clearer feedback as requested
-    for (const p of proxies) {
-      const success = await testProxy(p, true);
-      outcomes.push({ id: p.id, success });
-      
-      const working = outcomes.filter(o => o.success).length;
-      const failed = outcomes.length - working;
-      
-      setTestingProgress({
-        current: outcomes.length,
-        total: proxies.length,
-        working,
-        failed
-      });
-    }
+    const outcomes: { id: string; success: boolean }[] = [];
+    let workingCount = 0;
+    let failedCount = 0;
+    let cursor = 0;
+    const concurrency = Math.min(10, snapshot.length);
 
-    const workingCount = outcomes.filter(o => o.success).length;
-    const failedCount = outcomes.length - workingCount;
+    const runWorker = async () => {
+      while (cursor < snapshot.length) {
+        const p = snapshot[cursor++];
+        const success = await testProxy(p, true, true);
+        outcomes.push({ id: p.id, success });
+        if (success) workingCount++;
+        else failedCount++;
+        setTestingProgress({
+          current: outcomes.length,
+          total: snapshot.length,
+          working: workingCount,
+          failed: failedCount
+        });
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
 
     if (autoDeleteFailed && failedCount > 0) {
-      const failedIds = outcomes.filter(o => !o.success).map(o => o.id);
-      setProxies(current => current.filter(p => !failedIds.includes(p.id)));
+      const failedIds = new Set(outcomes.filter(o => !o.success).map(o => o.id));
+      setProxies(current => current.filter(p => !failedIds.has(p.id)));
       toast.success(`Test finished: ${workingCount} working, ${failedCount} removed`, { id: 'bulk-test' });
     } else {
       toast.success(`Test finished: ${workingCount} working, ${failedCount} failed`, { id: 'bulk-test' });
