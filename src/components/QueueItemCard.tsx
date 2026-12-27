@@ -1,7 +1,7 @@
 import React from "react";
 import { Music, Download } from "lucide-react";
 import toast from "react-hot-toast";
-import { getProxy } from "../lib/proxy";
+import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
 import { QueueItem } from "../types";
 import { AudioPreviewPlayer } from "./AudioPreviewPlayer";
@@ -32,6 +32,9 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
           userAgent: activeUA || undefined,
         }),
       });
+      if (res.headers.get("x-proxy-failed") === "true" && ytProxy) {
+        markProxyFailed(ytProxy);
+      }
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `HTTP error ${res.status}`);

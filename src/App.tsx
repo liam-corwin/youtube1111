@@ -7,17 +7,18 @@ import { useState, useEffect } from "react";
 import { BatchProcessor } from "./components/BatchProcessor";
 import { ensureDefaultUserAgents } from "./lib/userAgents";
 import { ChannelExtractor } from "./components/ChannelExtractor";
+import { TitleExtractor } from "./components/TitleExtractor";
 import { HistoryView } from "./components/HistoryView";
 import { PrivacyPolicy } from "./components/PrivacyPolicy";
 import { TermsOfService } from "./components/TermsOfService";
 import { ContactSupport } from "./components/ContactSupport";
 import { SettingsPage } from "./components/SettingsPage";
-import { Disc3, Settings, ListVideo, Shield, FileText, LifeBuoy, Clock } from "lucide-react";
+import { Disc3, Settings, ListVideo, FileText, Clock } from "lucide-react";
 
 import { Toaster } from "react-hot-toast";
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'extractor' | 'batch' | 'history' | 'privacy' | 'terms' | 'contact' | 'settings'>('extractor');
+  const [activeTab, setActiveTab] = useState<'extractor' | 'titles' | 'batch' | 'history' | 'privacy' | 'terms' | 'contact' | 'settings'>('extractor');
   const [batchInput, setBatchInput] = useState("");
 
   useEffect(() => {
@@ -63,6 +64,13 @@ export default function App() {
           Channel Extractor
         </button>
         <button 
+          onClick={() => setActiveTab('titles')}
+          className={`px-4 sm:px-6 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider flex items-center gap-2 transition-colors rounded-xl ${activeTab === 'titles' ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
+        >
+          <FileText className="w-4 h-4" />
+          Title Extractor
+        </button>
+        <button 
           onClick={() => setActiveTab('batch')}
           className={`px-4 sm:px-6 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider flex items-center gap-2 transition-colors rounded-xl ${activeTab === 'batch' ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-100'}`}
         >
@@ -82,6 +90,7 @@ export default function App() {
       <main className="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full bg-white border border-slate-200 rounded-2xl mb-8 shadow-sm">
         {activeTab === 'batch' && <BatchProcessor inputText={batchInput} setInputText={setBatchInput} onOpenSettings={() => setActiveTab('settings')} />}
         {activeTab === 'extractor' && <ChannelExtractor onSendToBatch={handleSendToBatch} />}
+        {activeTab === 'titles' && <TitleExtractor onSendToBatch={handleSendToBatch} />}
         {activeTab === 'history' && <HistoryView />}
         {activeTab === 'privacy' && <PrivacyPolicy />}
         {activeTab === 'terms' && <TermsOfService />}

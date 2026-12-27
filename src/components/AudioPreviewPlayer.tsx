@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Play, Square, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
-import { getProxy } from "../lib/proxy";
+import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
 
 interface AudioPreviewPlayerProps {
@@ -52,6 +52,9 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
             });
           } else {
             res = await fetch(url);
+          }
+          if (res.headers.get("x-proxy-failed") === "true" && ytProxy) {
+            markProxyFailed(ytProxy);
           }
           if (!res.ok) {
             const errorData = await res.json().catch(() => ({}));
