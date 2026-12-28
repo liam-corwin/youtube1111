@@ -7,6 +7,7 @@ import { spawn, execFileSync } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
+import vm from "vm";
 
 import yts from "yt-search";
 import Parser from "rss-parser";
@@ -14,8 +15,27 @@ import ytDl from 'youtube-dl-exec';
 import ytdl from '@distube/ytdl-core';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
-import { Innertube, UniversalCache, Log } from 'youtubei.js';
+import { Innertube, UniversalCache, Log, Platform } from 'youtubei.js';
 import { getRandomUserAgent } from './src/lib/userAgents';
+
+Platform.shim.eval = async (data: any, env: Record<string, any>) => {
+  const output = typeof data?.output === 'string' ? data.output : '';
+  if (!output) {
+    throw new Error('Empty player decipher script.');
+  }
+  const hasReturnProcess = /return\s+process\s*\(/.test(output);
+  const code = hasReturnProcess
+    ? `(function(){\n${output}\n})()`
+    : `(function(){\n${output}\nreturn { sig: ${env?.sig ? 'typeof exportedVars?.sigFunction === "function" ? exportedVars.sigFunction(' + JSON.stringify(env.sig) + ') : undefined' : 'undefined'}, n: ${env?.n ? 'typeof exportedVars?.nFunction === "function" ? exportedVars.nFunction(' + JSON.stringify(env.n) + ') : undefined' : 'undefined'} };\n})()`;
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    decodeURIComponent,
+    console: { log() {}, warn() {}, error() {}, info() {} },
+  };
+  return vm.runInNewContext(code, sandbox, { timeout: 2000 });
+};
 
 Log.setLevel(Log.Level.NONE);
 
@@ -90,16 +110,46 @@ function isUsableBinary(filePath: string): boolean {
   }
 }
 
+function isPythonScript(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
+    fs.closeSync(fd);
+    const header = buf.subarray(0, bytesRead).toString('utf8');
+    return header.startsWith('#!') && header.toLowerCase().includes('python');
+  } catch {
+    return false;
+  }
+}
+
+function hasSystemPython3(): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    execFileSync('python3', ['--version'], { stdio: 'ignore', timeout: 2000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isUsableYtDlpBinary(filePath: string, pythonAvailable: boolean): boolean {
+  if (!isUsableBinary(filePath)) return false;
+  if (!pythonAvailable && isPythonScript(filePath)) return false;
+  return true;
+}
+
 function resolveYtDlpBinary(): string | null {
   const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const pythonAvailable = hasSystemPython3();
 
   const localBinPath = path.join(process.cwd(), 'bin', exeName);
-  if (isUsableBinary(localBinPath)) {
+  if (isUsableYtDlpBinary(localBinPath, pythonAvailable)) {
     return localBinPath;
   }
 
   const bundledPath = (ytDl as any)?.constants?.YOUTUBE_DL_PATH;
-  if (bundledPath && isUsableBinary(bundledPath)) {
+  if (bundledPath && isUsableYtDlpBinary(bundledPath, pythonAvailable)) {
     return bundledPath;
   }
 
@@ -107,7 +157,7 @@ function resolveYtDlpBinary(): string | null {
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
     const candidate = path.join(dir, exeName);
-    if (isUsableBinary(candidate)) {
+    if (isUsableYtDlpBinary(candidate, pythonAvailable)) {
       return candidate;
     }
   }
@@ -124,14 +174,10 @@ function pickYtDlpDownloadUrl(): string {
   if (process.platform === 'darwin') {
     return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos';
   }
-  try {
-    execFileSync('python3', ['--version'], { stdio: 'ignore', timeout: 3000 });
-    return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
-  } catch {
-    return process.arch === 'arm64'
-      ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64'
-      : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
-  }
+  // Always download standalone compiled binary on Linux (zero python3 dependency in deploy)
+  return process.arch === 'arm64'
+    ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64'
+    : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
 }
 
 async function ensureYtDlpBinary(): Promise<string | null> {
@@ -218,6 +264,11 @@ function isProxyConnectionError(raw: string): boolean {
     lower.includes("econnrefused") ||
     lower.includes("etimedout") ||
     lower.includes("enotfound") ||
+    lower.includes("eproto") ||
+    lower.includes("ssl routines") ||
+    lower.includes("ssl alert") ||
+    lower.includes("ssl3_read_bytes") ||
+    lower.includes("handshake") ||
     lower.includes("socket hang up") ||
     lower.includes("aborted")
   );
@@ -580,9 +631,6 @@ async function tryYtDlp(
     '--no-cache-dir',
     '--no-check-certificates',
     '--geo-bypass',
-    '--prefer-free-formats',
-    '--force-ipv4',
-    '--extractor-args', 'youtube:player_client=android_vr,android,ios,tv,mweb',
     '--user-agent', opts.userAgent,
     '--add-header', 'Accept-Language:en-US,en;q=0.9',
     '--add-header', 'Referer:https://www.youtube.com/',
@@ -651,6 +699,7 @@ async function tryYtDlp(
         if (bytesWritten === 0 && !res.headersSent) {
           res.setHeader("Content-Type", "audio/mpeg");
           res.setHeader("Content-Disposition", `attachment; filename="audio.mp3"`);
+          res.setHeader("X-Audio-Source", "youtube");
         }
         bytesWritten += chunk.length;
         res.write(chunk);
@@ -2287,6 +2336,69 @@ async function startServer() {
         finalUsedProxy = false;
         result = await runStrategies({ ...opts, proxy: undefined });
         if (result.done) return;
+      }
+
+      // If YouTube blocked/failed this video, attempt a strict title-matched fallback
+      // across SoundCloud (yt-dlp + ffmpeg), Audius, and Internet Archive so users still get a real MP3.
+      if (videoId && !res.headersSent && !res.destroyed) {
+        try {
+          const singleMeta = await extractSingleVideoTitle(videoId, finalUsedProxy ? opts.proxy : undefined);
+          const ytTitle = (singleMeta?.title || '').trim();
+          const tokenize = (s: string) =>
+            s
+              .toLowerCase()
+              .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+              .split(/\s+/)
+              .filter((w) => w.length >= 2 && !['official', 'video', 'audio', 'lyrics', 'lyric', 'hd', '4k', 'mv', 'music', 'remaster', 'remastered', 'cover', 'by', 'ft', 'feat', 'the', 'and'].includes(w));
+
+          const targetTokens = new Set(tokenize(ytTitle));
+          const isStrongMatch = (candidateTitle: string, candidateArtist = '') => {
+            if (targetTokens.size === 0) return false;
+            const candTokens = new Set(tokenize(`${candidateTitle} ${candidateArtist}`));
+            let shared = 0;
+            for (const tok of targetTokens) {
+              if (candTokens.has(tok)) shared++;
+            }
+            const ratio = shared / targetTokens.size;
+            return (shared >= 2 && ratio >= 0.55) || (targetTokens.size === 1 && shared === 1);
+          };
+
+          if (ytTitle && targetTokens.size > 0) {
+            const queries = cleanAudioSearchQueries(ytTitle);
+            for (const q of queries) {
+              if (res.headersSent || res.destroyed) return;
+              const scHits = await searchSoundCloudTracks(q, 5);
+              for (const hit of scHits) {
+                if (!hit.pageUrl || !isStrongMatch(hit.title, hit.artist)) continue;
+                try {
+                  await streamSoundCloudAsMp3(hit.pageUrl, res, {
+                    title: hit.title,
+                    fileName: ytTitle,
+                    proxy: finalUsedProxy ? opts.proxy : undefined,
+                    userAgent: opts.userAgent,
+                    sourceLabel: 'soundcloud',
+                  });
+                  return;
+                } catch {}
+              }
+            }
+            for (const q of queries) {
+              if (res.headersSent || res.destroyed) return;
+              const auHits = await searchAudiusTracks(q, 5);
+              for (const hit of auHits) {
+                if (!isStrongMatch(hit.title, hit.artist)) continue;
+                try {
+                  await streamUrlAsMp3(`https://api.audius.co/v1/tracks/${hit.id}/stream`, res, {
+                    source: 'audius',
+                    title: hit.title,
+                    fileName: ytTitle,
+                  });
+                  return;
+                } catch {}
+              }
+            }
+          }
+        } catch {}
       }
 
       if (!res.headersSent) {

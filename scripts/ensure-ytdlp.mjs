@@ -9,25 +9,6 @@ const binDir = path.join(process.cwd(), "bin");
 const targetPath = path.join(binDir, exeName);
 const bundledPath = path.join(process.cwd(), "node_modules", "youtube-dl-exec", "bin", exeName);
 
-function isUsableBinary(filePath) {
-  try {
-    const stat = fs.statSync(filePath);
-    return stat.isFile() && stat.size > 100_000;
-  } catch {
-    return false;
-  }
-}
-
-function findInPath() {
-  const pathEnv = process.env.PATH || "";
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, exeName);
-    if (isUsableBinary(candidate)) return candidate;
-  }
-  return null;
-}
-
 function hasPython3() {
   if (process.platform === "win32") return false;
   try {
@@ -38,6 +19,41 @@ function hasPython3() {
   }
 }
 
+function isPythonScript(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
+    fs.closeSync(fd);
+    const header = buf.subarray(0, bytesRead).toString("utf8");
+    return header.startsWith("#!") && header.toLowerCase().includes("python");
+  } catch {
+    return false;
+  }
+}
+
+function isUsableBinary(filePath, pythonAvailable) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 100_000) return false;
+    // Reject Python zipapp when python3 is absent (common in slim deploy containers)
+    if (!pythonAvailable && isPythonScript(filePath)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findInPath(pythonAvailable) {
+  const pathEnv = process.env.PATH || "";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, exeName);
+    if (isUsableBinary(candidate, pythonAvailable)) return candidate;
+  }
+  return null;
+}
+
 function pickDownloadUrl() {
   if (process.platform === "win32") {
     return "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
@@ -45,9 +61,8 @@ function pickDownloadUrl() {
   if (process.platform === "darwin") {
     return "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
   }
-  if (hasPython3()) {
-    return "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
-  }
+  // Always prefer standalone compiled Linux binaries so builds work even if the
+  // production runtime container does not have python3 installed.
   if (process.arch === "arm64") {
     return "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64";
   }
@@ -55,17 +70,23 @@ function pickDownloadUrl() {
 }
 
 async function ensureYtDlp() {
-  if (isUsableBinary(targetPath)) {
+  const pythonAvailable = hasPython3();
+  const isLinuxStandalone = process.platform === "linux" && isUsableBinary(targetPath, false) && !isPythonScript(targetPath);
+  if (isLinuxStandalone) {
+    console.log(`[ensure-ytdlp] Standalone binary ready at ${targetPath}`);
+    return;
+  }
+  if (process.platform !== "linux" && isUsableBinary(targetPath, pythonAvailable)) {
     console.log(`[ensure-ytdlp] Ready at ${targetPath}`);
     return;
   }
-  if (isUsableBinary(bundledPath)) {
+  if (process.platform !== "linux" && isUsableBinary(bundledPath, pythonAvailable)) {
     console.log(`[ensure-ytdlp] Ready at ${bundledPath}`);
     return;
   }
-  const sysBin = findInPath();
-  if (sysBin) {
-    console.log(`[ensure-ytdlp] Using system binary at ${sysBin}`);
+  const sysBin = findInPath(false);
+  if (sysBin && !isPythonScript(sysBin)) {
+    console.log(`[ensure-ytdlp] Using standalone system binary at ${sysBin}`);
     return;
   }
 
@@ -75,7 +96,7 @@ async function ensureYtDlp() {
 
   const tmpPath = `${targetPath}.tmp-${process.pid}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
+  const timer = setTimeout(() => controller.abort(), 90000);
 
   try {
     const res = await fetch(downloadUrl, {
@@ -90,7 +111,7 @@ async function ensureYtDlp() {
     if (process.platform !== "win32") {
       fs.chmodSync(targetPath, 0o755);
     }
-    console.log(`[ensure-ytdlp] Installed successfully at ${targetPath}`);
+    console.log(`[ensure-ytdlp] Installed standalone binary successfully at ${targetPath}`);
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);

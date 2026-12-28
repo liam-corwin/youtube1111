@@ -88,7 +88,7 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
           await audioRef.current.play();
           setIsPlaying(true);
         } catch (err: any) {
-          console.error("Audio preview fetch error:", err.message);
+          console.warn("Audio preview fetch error:", err.message);
           if (err.message.includes("bot detection")) {
             toast.error("Bot verification triggered. Try rotating User-Agent or using a working proxy.");
           } else {
@@ -103,7 +103,7 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
           setIsPlaying(true);
           setIsAudioLoading(false);
         }).catch(err => {
-          console.error("Audio playback error:", err);
+          console.warn("Audio playback error:", err?.message || err);
           setIsAudioLoading(false);
         });
       }

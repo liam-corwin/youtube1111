@@ -54,7 +54,7 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
       URL.revokeObjectURL(url);
       toast.success("Download started");
     } catch (err: any) {
-      console.error(err);
+      console.warn("Download failed:", err?.message || err);
       toast.error(err?.message || "Failed to download file");
     }
   };
