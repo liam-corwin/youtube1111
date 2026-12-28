@@ -85,36 +85,45 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
   };
 
   return (
-    <motion.tr 
-      initial={{ opacity: 0, y: 10 }}
+    <motion.tr
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, x: -10 }}
-      className={`transition-colors ${isProcessing ? "bg-indigo-50/60" : "hover:bg-slate-50/50"}`}
+      exit={{ opacity: 0, x: -8 }}
+      className={`transition-colors ${
+        isProcessing
+          ? "bg-[#E04F26]/[0.06] dark:bg-[#E04F26]/10"
+          : "hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
+      }`}
     >
       <td className="px-4 sm:px-6 py-3.5">
         <div className="flex items-center gap-3">
           {typeof index === "number" && (
-            <span className="text-xs font-semibold tabular-nums text-slate-400 w-6 shrink-0">
+            <span className="text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500 w-6 shrink-0">
               {index + 1}
             </span>
           )}
-          <div className="w-11 h-11 bg-slate-100 rounded-xl flex-shrink-0 flex items-center justify-center overflow-hidden border border-slate-200">
+          <div className="w-11 h-11 bg-zinc-100 dark:bg-zinc-800 rounded-lg flex-shrink-0 flex items-center justify-center overflow-hidden border border-zinc-200 dark:border-zinc-700">
             {item.metadata?.thumbnail || item.videoId ? (
               <img
                 src={item.metadata?.thumbnail || `https://img.youtube.com/vi/${item.videoId}/hqdefault.jpg`}
-                alt=""
+                alt={item.metadata?.title || "Video thumbnail"}
+                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
             ) : (
-              <Music className="w-5 h-5 text-slate-400" />
+              <Music className="w-4 h-4 text-zinc-400" />
             )}
           </div>
           <div className="flex flex-col min-w-0">
-            <span className="font-semibold text-slate-900 truncate max-w-[180px] sm:max-w-[260px]" title={item.metadata?.title || item.originalUrl}>
+            <span
+              className="font-semibold text-[#14181F] dark:text-zinc-100 truncate max-w-[180px] sm:max-w-[260px]"
+              title={item.metadata?.title || item.originalUrl}
+            >
               {item.metadata?.title || item.originalUrl}
             </span>
-            <span className="text-[10px] text-slate-500 font-medium tracking-tight">
-              {item.metadata?.author ? `${item.metadata.author} · ` : ""}ID: {item.videoId || "Unknown"}
+            <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[220px]">
+              {item.metadata?.author ? `${item.metadata.author} · ` : ""}
+              {item.videoId || "Track"}
             </span>
           </div>
         </div>
@@ -123,71 +132,64 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
         {isProcessing && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2.5">
-              <div className="w-28 h-2 bg-indigo-100 rounded-full overflow-hidden">
+              <div className="w-28 h-1.5 bg-zinc-200 dark:bg-zinc-800 rounded-full overflow-hidden">
                 <motion.div
                   initial={{ width: 0 }}
                   animate={{ width: `${item.progress}%` }}
-                  className="h-full bg-indigo-600 transition-all duration-300 ease-out"
+                  className="h-full bg-[#E04F26] transition-all duration-200 ease-out"
                 />
               </div>
-              <span className="text-xs text-indigo-600 font-bold tabular-nums min-w-[32px]">
+              <span className="text-xs font-mono text-[#E04F26] font-semibold tabular-nums min-w-[34px]">
                 {Math.round(item.progress)}%
               </span>
             </div>
-            <span className="text-[11px] text-indigo-700 font-medium flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-pulse" />
+            <span className="text-xs text-zinc-600 dark:text-zinc-300 font-medium">
               {statusLabel}
             </span>
           </div>
         )}
         {isComplete && (
           <div className="flex items-center gap-2">
-            <div className="w-28 h-2 bg-emerald-100 rounded-full overflow-hidden">
-              <div className="h-full bg-emerald-500 w-full"></div>
+            <div className="w-24 h-1.5 bg-emerald-100 dark:bg-emerald-950 rounded-full overflow-hidden">
+              <div className="h-full bg-emerald-600 dark:bg-emerald-500 w-full" />
             </div>
-            <span className="text-xs text-emerald-600 font-bold uppercase tracking-wider">Ready</span>
+            <span className="text-xs text-emerald-700 dark:text-emerald-400 font-semibold">Ready</span>
           </div>
         )}
         {isError && (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-3">
-              <div className="w-32 h-2 bg-red-100 rounded-full overflow-hidden">
-                <div className="h-full bg-red-500 w-full"></div>
-              </div>
-              <span className="text-xs text-red-600 font-bold">Error</span>
-            </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs text-red-600 dark:text-red-400 font-semibold">Failed</span>
             {item.error && (
-              <span className="text-[10px] text-red-400 font-medium truncate max-w-[150px] lg:max-w-[200px]" title={item.error}>
+              <span
+                className="text-[11px] text-red-500 dark:text-red-400/90 truncate max-w-[160px] lg:max-w-[220px]"
+                title={item.error}
+              >
                 {item.error}
               </span>
             )}
           </div>
         )}
         {item.status === "idle" && (
-          <div className="flex items-center gap-3">
-             <div className="w-32 h-2 bg-slate-100 rounded-full overflow-hidden">
-              <div className="h-full bg-slate-400 w-0"></div>
-            </div>
-            <span className="text-xs text-slate-400 font-bold uppercase tracking-wider">Pending</span>
-          </div>
+          <span className="text-xs text-zinc-400 dark:text-zinc-500 font-medium">Queued</span>
         )}
       </td>
-      <td className="px-6 py-4 text-right">
+      <td className="px-4 sm:px-6 py-3.5 text-right">
         <div className="flex items-center justify-end gap-2">
           {isComplete && (
             <AudioPreviewPlayer url={item.blobUrl || `/api/audio?url=${encodeURIComponent(item.originalUrl)}`} />
           )}
           {isComplete ? (
-            <button 
-              onClick={handleDownload} 
-              className="p-2.5 bg-white border border-slate-200 text-indigo-600 rounded-xl hover:bg-slate-50 hover:border-indigo-200 transition-all shadow-sm active:scale-95" 
-              title="Download"
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="p-2 bg-white dark:bg-[#1B202A] border border-zinc-200 dark:border-zinc-700 text-[#14181F] dark:text-zinc-100 rounded-lg hover:border-[#E04F26] hover:text-[#E04F26] transition-colors active:scale-95"
+              title="Download MP3"
             >
-              <Download className="w-5 h-5" />
+              <Download className="w-4 h-4" />
             </button>
           ) : (
-            <div className="p-2.5 text-slate-300">
-              <Download className="w-5 h-5" />
+            <div className="p-2 text-zinc-300 dark:text-zinc-700">
+              <Download className="w-4 h-4" />
             </div>
           )}
         </div>

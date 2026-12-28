@@ -122,27 +122,34 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
   };
 
   return (
-    <div className="w-full flex flex-col gap-6 max-w-5xl mx-auto pb-24">
-      {/* Input Section */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 shrink-0">
-        <h2 className="text-lg font-semibold text-slate-800 mb-2 sm:mb-4">YouTube Channel, Playlist &amp; Link Extractor</h2>
-        <p className="text-sm text-slate-500 mb-4 sm:mb-6">
-          Paste any YouTube link — channel, <code>@handle</code>, shorts tab, playlist, mix, or single video — to extract video links ready to copy or download.
-        </p>
-        <div className="mb-4">
-          <VerifySessionButton />
+    <div className="w-full flex flex-col gap-6 pb-20">
+      {/* Extractor Input Panel */}
+      <div className="bg-white dark:bg-[#151921] rounded-xl border border-zinc-200 dark:border-zinc-800 p-6 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[#14181F] dark:text-white">
+              Channel, Playlist &amp; Video Extractor
+            </h2>
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
+              Paste any YouTube channel, <code className="text-xs">@handle</code>, shorts tab, playlist, or video link to pull ready-to-convert links.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <VerifySessionButton />
+          </div>
         </div>
-        <div className="flex flex-col sm:flex-row gap-4">
+
+        <div className="flex flex-col sm:flex-row gap-3 mt-5">
           <div className="flex-1 relative">
-            <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={channelUrl}
               onChange={(e) => setChannelUrl(e.target.value)}
               placeholder="Paste any YouTube link: @handle, channel, playlist, shorts, or video..."
-              className="w-full pl-12 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all"
+              className="w-full pl-10 pr-4 py-3 bg-[#F6F6F4] dark:bg-[#0D1015] text-[#14181F] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 border border-zinc-200 dark:border-zinc-800 rounded-lg text-sm focus:outline-none focus:border-[#E04F26] focus:ring-1 focus:ring-[#E04F26] transition-colors"
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (e.key === "Enter") {
                   e.preventDefault();
                   handleExtract();
                 }
@@ -150,103 +157,118 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
             />
           </div>
           <button
+            type="button"
             onClick={handleExtract}
             disabled={isExtracting || !channelUrl}
-            className="px-6 sm:px-8 py-3 bg-indigo-600 text-white font-bold rounded-lg shadow-md shadow-indigo-200 hover:bg-indigo-700 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shrink-0"
+            className="px-6 py-3 bg-[#E04F26] hover:bg-[#C83F1A] text-white font-semibold text-sm rounded-lg active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
           >
             {isExtracting ? (
               <>
-                <Loader2 className="w-5 h-5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
                 Extracting...
               </>
             ) : (
-              'Extract Links'
+              "Extract Links"
             )}
           </button>
         </div>
       </div>
 
-      {/* Results Section */}
+      {/* Results Table */}
       {videos.length > 0 && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
-          <div className="px-4 sm:px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row justify-between items-start sm:items-center bg-slate-50/30 gap-4 sm:gap-0">
-            <div className="flex items-center gap-4">
-              <h2 className="font-semibold text-slate-700">Extracted Videos</h2>
-              <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold uppercase shrink-0">
-                {videos.length} Found
+        <div className="bg-white dark:bg-[#151921] rounded-xl border border-zinc-200 dark:border-zinc-800 flex flex-col overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row justify-between items-start sm:items-center bg-[#F6F6F4]/70 dark:bg-[#11151C] gap-3">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="font-display font-semibold text-[#14181F] dark:text-white">Extracted Videos</h2>
+              <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                {videos.length} found
               </span>
             </div>
-            <div className="flex flex-wrap gap-2 sm:gap-3 w-full sm:w-auto">
+            <div className="flex flex-wrap gap-2 w-full sm:w-auto">
               <button
-                onClick={() => copyToClipboard(selectedUrls.join('\n'), 'copy-selected')}
+                type="button"
+                onClick={() => copyToClipboard(selectedUrls.join("\n"), "copy-selected")}
                 disabled={selectedIds.size === 0}
-                className="flex-1 sm:flex-none px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-none px-4 py-2 text-xs font-semibold text-[#14181F] dark:text-zinc-100 bg-white dark:bg-[#1B202A] border border-zinc-200 dark:border-zinc-700 rounded-lg hover:border-zinc-300 dark:hover:border-zinc-600 disabled:opacity-50 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                {copiedId === 'copy-selected' ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-                Copy Selected ({selectedIds.size})
+                {copiedId === "copy-selected" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                Copy ({selectedIds.size})
               </button>
               <button
+                type="button"
                 onClick={downloadSelected}
                 disabled={selectedIds.size === 0}
-                className="flex-1 sm:flex-none px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 shadow-sm transition-colors flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-none px-4 py-2 text-xs font-semibold text-white bg-[#E04F26] hover:bg-[#C83F1A] rounded-lg disabled:opacity-50 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <ListPlus className="w-4 h-4" />
-                Send to Downloader
+                <ListPlus className="w-3.5 h-3.5" />
+                Send to Batch Studio
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto w-full">
-            <table className="w-full text-left border-collapse min-w-[600px] relative">
-              <thead className="bg-slate-50/90 shadow-sm border-b border-slate-100">
-                <tr className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+          <div className="overflow-x-auto w-full custom-scrollbar">
+            <table className="w-full text-left border-collapse min-w-[600px]">
+              <thead className="bg-[#F6F6F4] dark:bg-[#11151C] border-b border-zinc-200 dark:border-zinc-800">
+                <tr className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold">
                   <th className="px-5 py-3 w-12 text-center">
                     <input
                       type="checkbox"
                       checked={selectedIds.size === videos.length && videos.length > 0}
                       onChange={toggleSelectAll}
-                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer w-4 h-4"
+                      className="rounded border-zinc-300 dark:border-zinc-600 accent-[#E04F26] cursor-pointer w-4 h-4"
                     />
                   </th>
                   <th className="px-5 py-3">Video Title</th>
                   <th className="px-5 py-3">Link</th>
-                  <th className="px-5 py-3 text-right">Action</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="text-sm divide-y divide-slate-100">
+              <tbody className="text-sm divide-y divide-zinc-100 dark:divide-zinc-800/80">
                 {videos.map((video) => (
-                  <tr key={video.id} className={cn("hover:bg-slate-50/50 transition-colors", selectedIds.has(video.id) && "bg-indigo-50/30")}>
+                  <tr
+                    key={video.id}
+                    className={cn(
+                      "hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors",
+                      selectedIds.has(video.id) && "bg-[#E04F26]/[0.04] dark:bg-[#E04F26]/10"
+                    )}
+                  >
                     <td className="px-5 py-3 text-center">
                       <input
                         type="checkbox"
                         checked={selectedIds.has(video.id)}
                         onChange={() => toggleSelect(video.id)}
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer w-4 h-4"
+                        className="rounded border-zinc-300 dark:border-zinc-600 accent-[#E04F26] cursor-pointer w-4 h-4"
                       />
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded bg-slate-100 flex items-center justify-center shrink-0 text-slate-400">
-                           <Video className="w-4 h-4" />
+                        <div className="w-8 h-8 rounded-lg bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0 text-zinc-400">
+                          <Video className="w-4 h-4" />
                         </div>
-                        <span className="font-medium text-slate-700 line-clamp-1">{video.title}</span>
+                        <span className="font-medium text-[#14181F] dark:text-zinc-100 line-clamp-1">{video.title}</span>
                       </div>
                     </td>
                     <td className="px-5 py-3">
-                      <a href={video.url} target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:underline text-xs font-mono">
+                      <a
+                        href={video.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#E04F26] hover:underline text-xs font-mono"
+                      >
                         {video.url}
                       </a>
                     </td>
                     <td className="px-5 py-3 text-right">
                       <div className="flex items-center justify-end gap-2">
-                         <AudioPreviewPlayer url={`/api/audio?url=${encodeURIComponent(video.url)}`} />
-                         <button
-                           onClick={() => copyToClipboard(video.url, video.id)}
-                           className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
-                           title="Copy Link"
-                         >
-                           {copiedId === video.id ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-                         </button>
+                        <AudioPreviewPlayer url={`/api/audio?url=${encodeURIComponent(video.url)}`} />
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(video.url, video.id)}
+                          className="p-2 text-zinc-400 hover:text-[#E04F26] hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
+                          title="Copy Link"
+                        >
+                          {copiedId === video.id ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -257,25 +279,39 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
         </div>
       )}
 
-      {/* Floating Toolbar */}
+      {/* Selection Bar */}
       <AnimatePresence>
         {selectedIds.size > 1 && (
           <motion.div
-            initial={{ opacity: 0, y: 50 }}
+            initial={{ opacity: 0, y: 40 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 50 }}
-            className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-white rounded-xl shadow-2xl border border-slate-200 px-6 py-3 flex items-center gap-4 z-50"
+            exit={{ opacity: 0, y: 40 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-white dark:bg-[#171B23] rounded-xl shadow-xl border border-zinc-200 dark:border-zinc-700 px-5 py-3 flex items-center gap-4 z-50"
           >
-            <span className="text-sm text-slate-600 font-medium whitespace-nowrap">{selectedIds.size} selected</span>
-            <div className="w-px h-6 bg-slate-200" />
-            <button onClick={removeSelected} className="text-sm text-red-600 hover:text-red-700 flex items-center gap-2">
-              <Trash2 className="w-4 h-4" /> Remove
+            <span className="text-xs font-mono tabular-nums text-zinc-600 dark:text-zinc-300 font-semibold whitespace-nowrap">
+              {selectedIds.size} selected
+            </span>
+            <div className="w-px h-5 bg-zinc-200 dark:bg-zinc-700" />
+            <button
+              type="button"
+              onClick={removeSelected}
+              className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Remove
             </button>
-            <button onClick={() => copyToClipboard(selectedUrls.join('\n'), 'copy-selected')} className="text-sm text-indigo-600 hover:text-indigo-700 flex items-center gap-2">
-              <Copy className="w-4 h-4" /> Copy
+            <button
+              type="button"
+              onClick={() => copyToClipboard(selectedUrls.join("\n"), "copy-selected")}
+              className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:text-[#E04F26] flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy
             </button>
-            <button onClick={downloadSelected} className="text-sm text-indigo-700 hover:text-indigo-800 font-semibold flex items-center gap-2">
-              <Download className="w-4 h-4" /> Download
+            <button
+              type="button"
+              onClick={downloadSelected}
+              className="px-3.5 py-1.5 bg-[#E04F26] hover:bg-[#C83F1A] text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" /> Send to Batch
             </button>
           </motion.div>
         )}

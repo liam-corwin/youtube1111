@@ -118,25 +118,28 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="max-w-3xl mx-auto p-6 md:p-8 bg-white rounded-2xl shadow-sm border border-slate-200 mt-6 mb-12">
+    <div className="max-w-3xl mx-auto p-6 md:p-8 bg-white dark:bg-[#151921] rounded-xl border border-zinc-200 dark:border-zinc-800">
       <div className="flex items-center gap-3 mb-6">
-        <div className="w-10 h-10 bg-slate-100 rounded-lg flex items-center justify-center">
-          <ShieldCheck className="w-6 h-6 text-slate-700" />
+        <div className="w-10 h-10 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg flex items-center justify-center">
+          <ShieldCheck className="w-5 h-5 text-[#E04F26]" />
         </div>
-        <h1 className="text-3xl font-bold text-slate-800">Advanced Settings</h1>
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">Studio Settings</h1>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">Session headers, browser cookies, and proxy rotation</p>
+        </div>
       </div>
-      
+
       <div className="space-y-8">
         <section>
-          <h2 className="text-xl font-semibold text-slate-800 mb-2 flex items-center gap-2">
-            <Key className="w-5 h-5 text-indigo-500" />
-            YouTube Bot Verification Bypass
+          <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-2 flex items-center gap-2">
+            <Key className="w-4 h-4 text-[#E04F26]" />
+            Session Verification &amp; Rotation
           </h2>
-          <p className="text-slate-600 mb-4 text-sm leading-relaxed">
-            YouTube frequently blocks requests from cloud servers. 
-            <strong> Selecting multiple User-Agents</strong> allows the app to rotate between profiles automatically, which can help bypass these blocks without requiring cookies.
+          <p className="text-zinc-600 dark:text-zinc-400 mb-4 text-sm leading-relaxed">
+            YouTube frequently throttles requests from cloud hosts.
+            <strong className="text-zinc-900 dark:text-zinc-200"> Selecting multiple User-Agents</strong> lets SoundDock rotate browser profiles automatically without requiring cookies.
           </p>
-          
+
           <div className="mb-6">
             <VerifySessionButton />
           </div>
@@ -144,7 +147,7 @@ export function SettingsPage() {
           <div className="grid gap-6">
             <div>
               <div className="flex items-center justify-between mb-3">
-                <label className="block text-sm font-medium text-slate-700">User-Agent Rotation (Auto-configured)</label>
+                <label className="block text-sm font-medium text-zinc-800 dark:text-zinc-200">User-Agent Rotation</label>
                 <button
                   type="button"
                   onClick={() => {
@@ -153,30 +156,30 @@ export function SettingsPage() {
                     localStorage.setItem("yt_user_agent", USER_AGENTS[0]);
                     toast.success(`Auto-selected all ${USER_AGENTS.length} User-Agents.`);
                   }}
-                  className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 hover:text-indigo-700"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-[#E04F26] hover:text-[#C83F1A]"
                 >
                   Auto-Select All
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mb-4">
                 {USER_AGENT_PRESETS.map(preset => (
-                  <label 
-                    key={preset.name} 
-                    className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                      selectedUAs.includes(preset.value) 
-                        ? 'bg-indigo-50 border-indigo-200 ring-1 ring-indigo-200' 
-                        : 'bg-slate-50 border-slate-100 hover:border-slate-200'
+                  <label
+                    key={preset.name}
+                    className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                      selectedUAs.includes(preset.value)
+                        ? 'bg-[#E04F26]/[0.06] dark:bg-[#E04F26]/[0.1] border-[#E04F26]/40'
+                        : 'bg-[#F6F6F4] dark:bg-[#0D1015] border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
                     }`}
                   >
-                    <input 
+                    <input
                       type="checkbox"
                       checked={selectedUAs.includes(preset.value)}
                       onChange={() => toggleUA(preset.value)}
-                      className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                      className="w-4 h-4 accent-[#E04F26] rounded border-zinc-300 dark:border-zinc-700"
                     />
-                    <div className="flex flex-col">
-                      <span className="text-xs font-bold text-slate-700">{preset.name}</span>
-                      <span className="text-[10px] text-slate-500 truncate max-w-[200px]">{preset.value}</span>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{preset.name}</span>
+                      <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[200px]">{preset.value}</span>
                     </div>
                   </label>
                 ))}
@@ -188,26 +191,29 @@ export function SettingsPage() {
                   value={customUA}
                   onChange={(e) => setCustomUA(e.target.value)}
                   placeholder="Paste a custom User-Agent..."
-                  className="flex-1 px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 text-sm font-mono"
+                  className="flex-1 px-4 py-2 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
                 />
-                <button 
+                <button
                   onClick={addCustomUA}
-                  className="px-4 py-2 bg-slate-100 text-slate-700 text-sm font-bold rounded-lg hover:bg-slate-200 transition-colors"
+                  className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
                 >
                   Add Custom
                 </button>
               </div>
-              
+
               {selectedUAs.length > 0 && (
-                <div className="mt-4 p-3 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase mb-2 tracking-wider">Active Rotation Pool ({selectedUAs.length})</p>
-                  <div className="flex flex-wrap gap-2">
+                <div className="mt-4 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+                  <p className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase mb-2 tracking-wider tabular-nums">
+                    Active Rotation Pool ({selectedUAs.length})
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
                     {selectedUAs.map(ua => (
-                      <div key={ua} className="flex items-center gap-2 bg-white px-2 py-1 rounded-md border border-slate-200 shadow-sm">
-                        <span className="text-[10px] font-mono text-slate-600 truncate max-w-[150px]">{ua}</span>
-                        <button 
+                      <div key={ua} className="flex items-center gap-2 bg-[#F6F6F4] dark:bg-[#0D1015] px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800">
+                        <span className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate max-w-[160px]">{ua}</span>
+                        <button
                           onClick={() => toggleUA(ua)}
-                          className="text-slate-400 hover:text-red-500"
+                          className="text-zinc-400 hover:text-red-500"
+                          aria-label="Remove user-agent"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -217,10 +223,10 @@ export function SettingsPage() {
                 </div>
               )}
             </div>
-            
+
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                <label className="block text-sm font-medium text-slate-700">Cookies (Auto-saved)</label>
+                <label className="block text-sm font-medium text-zinc-800 dark:text-zinc-200">Cookies (Auto-saved)</label>
                 <div className="flex items-center gap-2">
                   <input
                     ref={fileInputRef}
@@ -232,7 +238,7 @@ export function SettingsPage() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold hover:bg-indigo-100 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 rounded-lg text-xs font-semibold hover:border-[#E04F26]/50 hover:text-[#E04F26] transition-colors"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Upload cookies.txt
@@ -244,7 +250,7 @@ export function SettingsPage() {
                         setCookies("");
                         toast.success("Cookies cleared.");
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-semibold hover:bg-red-100 transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 rounded-lg text-xs font-semibold hover:bg-red-100 dark:hover:bg-red-950/50 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       Clear
@@ -252,17 +258,17 @@ export function SettingsPage() {
                   )}
                 </div>
               </div>
-              <p className="text-xs text-slate-500 mb-2">
-                No server configuration needed. Upload your exported <code>cookies.txt</code> file or paste cookies below — saved automatically in your browser.
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-2">
+                No server configuration needed. Upload your exported <code className="font-mono">cookies.txt</code> file or paste cookies below — saved locally in your browser.
               </p>
               <textarea
                 value={cookies}
                 onChange={(e) => setCookies(e.target.value)}
                 placeholder="Upload cookies.txt above, or paste Netscape cookies.txt / Cookie header here..."
-                className="w-full h-32 px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono text-sm resize-y"
+                className="w-full h-32 px-4 py-3 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] font-mono text-sm resize-y text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
               />
               {cookies.trim() && (
-                <p className="mt-1.5 text-xs font-medium text-emerald-700">
+                <p className="mt-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
                   {countYoutubeCookies(cookies) > 0
                     ? `${countYoutubeCookies(cookies)} YouTube cookie${countYoutubeCookies(cookies) === 1 ? '' : 's'} loaded and saved locally.`
                     : "Cookie text saved locally (no YouTube domain entries detected yet)."}
@@ -271,13 +277,13 @@ export function SettingsPage() {
             </div>
           </div>
         </section>
-        
+
         <ProxySettings proxies={proxies} setProxies={setProxies} />
 
-        <div className="pt-4 border-t border-slate-100">
+        <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800">
           <button
             onClick={handleSave}
-            className="px-6 py-2.5 bg-indigo-600 text-white font-medium rounded-lg hover:bg-indigo-700 transition-colors"
+            className="px-6 py-2.5 bg-[#E04F26] text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-[#C83F1A] transition-colors"
           >
             Save Settings
           </button>

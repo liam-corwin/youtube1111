@@ -225,51 +225,46 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
   const hasWorking = proxies.some(p => p.status === 'working');
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <div className="p-2 bg-indigo-50 rounded-lg">
-            <Globe className="w-5 h-5 text-indigo-600" />
+    <div className="space-y-6 pt-6 border-t border-zinc-200 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg">
+            <Globe className="w-4 h-4 text-[#E04F26]" />
           </div>
           <div>
-            <h3 className="font-semibold text-slate-800">Proxy Management</h3>
-            <p className="text-xs text-slate-500">Add SOCKS4/5 or HTTP proxies for downloads</p>
+            <h3 className="font-display font-semibold text-zinc-900 dark:text-zinc-100">Proxy Management</h3>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">Add SOCKS4/5 or HTTP proxies for downloads</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
           {isBulkTesting && (
-            <div className="flex flex-col items-end gap-1 mr-4">
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1">
-                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></div>
-                  <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">{testingProgress.working} OK</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <div className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></div>
-                  <span className="text-[10px] font-bold text-red-600 uppercase tracking-wider">{testingProgress.failed} FAIL</span>
-                </div>
+            <div className="flex flex-col items-end gap-1 mr-3">
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">{testingProgress.working} ready</span>
+                <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                <span className="font-semibold text-red-600 dark:text-red-400">{testingProgress.failed} failed</span>
               </div>
-              <div className="w-32 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                <div 
-                  className="h-full bg-indigo-500 transition-all duration-300" 
+              <div className="w-32 h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#E04F26] transition-all duration-300"
                   style={{ width: `${(testingProgress.current / testingProgress.total) * 100}%` }}
-                ></div>
+                />
               </div>
             </div>
           )}
-          
+
           {hasWorking && (
-            <div className="flex items-center gap-1 mr-2 border-r border-slate-200 pr-2">
-              <button 
+            <div className="flex items-center gap-1 mr-1 border-r border-zinc-200 dark:border-zinc-800 pr-2">
+              <button
                 onClick={copyWorkingProxies}
-                className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-all"
+                className="p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-[#E04F26] hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-colors"
                 title="Copy Working Proxies"
               >
                 <Copy className="w-3.5 h-3.5" />
               </button>
-              <button 
+              <button
                 onClick={downloadWorkingProxies}
-                className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-md transition-all"
+                className="p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-colors"
                 title="Download Working Proxies (.txt)"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -277,17 +272,17 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
             </div>
           )}
 
-          <button 
+          <button
             onClick={() => setIsBulkModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition-all"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-semibold rounded-lg transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
             Bulk Add
           </button>
-          <button 
+          <button
             onClick={testAllProxies}
             disabled={isBulkTesting || proxies.length === 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white text-xs font-semibold rounded-lg transition-all shadow-sm shadow-indigo-100"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#E04F26] hover:bg-[#C83F1A] disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors"
           >
             {isBulkTesting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             Test All
@@ -295,22 +290,21 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
         </div>
       </div>
 
-
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
         <div className="flex gap-2">
           <div className="relative flex-1">
-            <input 
-              type="text" 
-              placeholder="protocol://host:port (e.g. socks5://1.2.3.4:8080)" 
+            <input
+              type="text"
+              placeholder="protocol://host:port (e.g. socks5://1.2.3.4:8080)"
               value={newProxy}
               onChange={(e) => setNewProxy(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none text-sm"
+              className="w-full pl-10 pr-4 py-2.5 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] outline-none text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
             />
-            <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 dark:text-zinc-500" />
           </div>
-          <button 
+          <button
             onClick={addProxy}
-            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl transition-all flex items-center gap-2 text-sm font-medium"
+            className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 rounded-lg transition-colors flex items-center gap-2 text-xs font-semibold uppercase tracking-wider"
           >
             <Plus className="w-4 h-4" />
             Add
@@ -318,34 +312,32 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
         </div>
 
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-4">
-            <label className="flex items-center gap-2 cursor-pointer group">
-              <input 
-                type="checkbox" 
-                checked={autoDeleteFailed}
-                onChange={(e) => setAutoDeleteFailed(e.target.checked)}
-                className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
-              />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-slate-600 transition-colors">
-                Auto-remove failed
-              </span>
-            </label>
-          </div>
+          <label className="flex items-center gap-2 cursor-pointer group">
+            <input
+              type="checkbox"
+              checked={autoDeleteFailed}
+              onChange={(e) => setAutoDeleteFailed(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-[#E04F26]"
+            />
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-800 dark:group-hover:text-zinc-200 transition-colors">
+              Auto-remove failed
+            </span>
+          </label>
           <div className="flex items-center gap-3">
             {proxies.some(p => p.status === 'failed') && (
-              <button 
+              <button
                 onClick={clearFailed}
                 disabled={isBulkTesting}
-                className="text-[11px] font-bold uppercase tracking-wider text-red-500 hover:text-red-600 disabled:opacity-50 transition-colors"
+                className="text-[11px] font-semibold uppercase tracking-wider text-red-500 hover:text-red-600 disabled:opacity-50 transition-colors"
               >
                 Clear Failed
               </button>
             )}
             {proxies.length > 0 && (
-              <button 
+              <button
                 onClick={deleteAll}
                 disabled={isBulkTesting}
-                className={`text-[11px] font-bold uppercase tracking-wider disabled:opacity-50 transition-colors ${confirmDeleteAll ? 'text-red-600' : 'text-slate-400 hover:text-red-600'}`}
+                className={`text-[11px] font-semibold uppercase tracking-wider disabled:opacity-50 transition-colors ${confirmDeleteAll ? 'text-red-600 dark:text-red-400' : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400'}`}
               >
                 {confirmDeleteAll ? 'Confirm Delete All?' : 'Delete All'}
               </button>
@@ -354,61 +346,60 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
         </div>
       </div>
 
-      <div className="grid gap-3 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
+      <div className="grid gap-2.5 max-h-[400px] overflow-y-auto pr-1">
         {proxies.length === 0 && (
-          <div className="text-center py-12 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
-            <Shield className="w-10 h-10 text-slate-200 mx-auto mb-3" />
-            <p className="text-sm text-slate-400">No proxies added yet</p>
+          <div className="text-center py-10 bg-[#F6F6F4] dark:bg-[#0D1015] rounded-lg border border-dashed border-zinc-200 dark:border-zinc-800">
+            <Shield className="w-8 h-8 text-zinc-300 dark:text-zinc-700 mx-auto mb-2" />
+            <p className="text-sm text-zinc-500 dark:text-zinc-400">No proxies configured</p>
           </div>
         )}
         {proxies.map(proxy => (
-          <div key={proxy.id} className="bg-white border border-slate-100 p-3 rounded-xl hover:border-slate-200 transition-colors shadow-sm">
+          <div key={proxy.id} className="bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 p-3 rounded-lg hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors">
             <div className="flex items-center gap-3">
-              <input 
-                type="checkbox" 
-                checked={proxy.enabled} 
-                onChange={() => toggleProxy(proxy.id)} 
-                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500" 
+              <input
+                type="checkbox"
+                checked={proxy.enabled}
+                onChange={() => toggleProxy(proxy.id)}
+                className="w-4 h-4 rounded accent-[#E04F26]"
               />
-              <span className={`flex-1 text-sm font-medium truncate ${!proxy.enabled ? 'text-slate-300 line-through' : 'text-slate-700'}`}>
+              <span className={`flex-1 text-xs font-mono truncate ${!proxy.enabled ? 'text-zinc-400 dark:text-zinc-600 line-through' : 'text-zinc-800 dark:text-zinc-200'}`}>
                 {proxy.url}
               </span>
-              {proxy.status === 'working' && <CheckCircle className="w-5 h-5 text-emerald-500" />}
-              {proxy.status === 'failed' && <XCircle className="w-5 h-5 text-red-500" />}
+              {proxy.status === 'working' && <CheckCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+              {proxy.status === 'failed' && <XCircle className="w-4 h-4 text-red-500 shrink-0" />}
               <div className="flex items-center gap-1">
-                <button 
-                  onClick={() => testProxy(proxy)} 
-                  disabled={testingId === proxy.id || isBulkTesting} 
-                  className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 disabled:opacity-50 rounded-lg transition-all"
+                <button
+                  onClick={() => testProxy(proxy)}
+                  disabled={testingId === proxy.id || isBulkTesting}
+                  className="p-1.5 text-zinc-400 hover:text-[#E04F26] hover:bg-zinc-200/70 dark:hover:bg-zinc-800 disabled:opacity-50 rounded-md transition-colors"
                   title="Test Connection"
                 >
                   <RefreshCw className={`w-4 h-4 ${testingId === proxy.id && 'animate-spin'}`} />
                 </button>
-                <button 
-                  onClick={() => removeProxy(proxy.id)} 
+                <button
+                  onClick={() => removeProxy(proxy.id)}
                   disabled={isBulkTesting}
-                  className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-all"
+                  className="p-1.5 text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 rounded-md transition-colors"
                   title="Remove"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
-            
+
             {(proxy.country || proxy.speed) && proxy.status === 'working' && (
-              <div className="mt-2 ml-7 flex flex-wrap gap-2">
-                {proxy.country && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 uppercase tracking-tight">
-                    📍 {proxy.country}
-                  </span>
-                )}
+              <div className="mt-1.5 ml-7 flex items-center gap-2 text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                {proxy.country && <span className="uppercase">{proxy.country}</span>}
+                {proxy.country && proxy.speed && <span className="text-zinc-300 dark:text-zinc-700">·</span>}
                 {proxy.speed && (
-                  <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-tight ${
-                    proxy.speed < 500 ? 'bg-emerald-100 text-emerald-700' : 
-                    proxy.speed < 1500 ? 'bg-amber-100 text-amber-700' : 
-                    'bg-red-100 text-red-700'
-                  }`}>
-                    ⚡ {proxy.speed}ms
+                  <span className={
+                    proxy.speed < 500
+                      ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                      : proxy.speed < 1500
+                      ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                      : 'text-red-600 dark:text-red-400 font-semibold'
+                  }>
+                    {proxy.speed}ms
                   </span>
                 )}
               </div>
@@ -419,47 +410,46 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
 
       {/* Bulk Add Modal */}
       {isBulkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-indigo-100 rounded-lg">
-                  <Upload className="w-5 h-5 text-indigo-600" />
-                </div>
-                <h3 className="font-bold text-slate-800">Bulk Import Proxies</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-sm">
+          <div className="bg-white dark:bg-[#151921] w-full max-w-xl rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Upload className="w-4 h-4 text-[#E04F26]" />
+                <h3 className="font-display font-semibold text-zinc-900 dark:text-zinc-100">Bulk Import Proxies</h3>
               </div>
-              <button 
+              <button
                 onClick={() => setIsBulkModalOpen(false)}
-                className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-all"
+                className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
+                aria-label="Close bulk import modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            
+
             <div className="p-6">
-              <p className="text-sm text-slate-500 mb-4">
-                Paste your proxy list below. One proxy per line.
-                <br />
-                Supported formats: <code className="bg-slate-100 px-1 rounded text-indigo-600 font-semibold">http://host:port</code>, <code className="bg-slate-100 px-1 rounded text-indigo-600 font-semibold">socks5://host:port</code>
+              <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-4">
+                Paste your proxy list below, one per line. Supported formats:{' '}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-[#E04F26] font-mono text-xs">http://host:port</code>,{' '}
+                <code className="bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 rounded text-[#E04F26] font-mono text-xs">socks5://host:port</code>
               </p>
-              
-              <textarea 
+
+              <textarea
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
-                placeholder="socks5://45.144.54.249:8080&#10;socks4://185.142.156.229:2080&#10;http://34.140.137.151:80"
-                className="w-full h-64 p-4 bg-slate-50 border border-slate-200 rounded-2xl outline-none focus:ring-2 focus:ring-indigo-500 transition-all font-mono text-sm"
+                placeholder={"socks5://45.144.54.249:8080\nsocks4://185.142.156.229:2080\nhttp://34.140.137.151:80"}
+                className="w-full h-60 p-4 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] font-mono text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
               />
-              
-              <div className="mt-6 flex items-center justify-end gap-3">
-                <button 
+
+              <div className="mt-5 flex items-center justify-end gap-3">
+                <button
                   onClick={() => setIsBulkModalOpen(false)}
-                  className="px-6 py-2.5 text-sm font-bold text-slate-500 hover:text-slate-800 uppercase tracking-wider"
+                  className="px-4 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 uppercase tracking-wider"
                 >
                   Cancel
                 </button>
-                <button 
+                <button
                   onClick={handleBulkAdd}
-                  className="px-8 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold uppercase tracking-wider shadow-lg shadow-indigo-100 transition-all"
+                  className="px-6 py-2.5 bg-[#E04F26] hover:bg-[#C83F1A] text-white rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
                 >
                   Import Proxies
                 </button>

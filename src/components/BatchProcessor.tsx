@@ -362,7 +362,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
     const url = URL.createObjectURL(zipBlob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `vocuno-batch-${Date.now()}.zip`;
+    a.download = `sounddock-batch-${Date.now()}.zip`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -375,138 +375,152 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
   const waitingCount = queue.filter(q => q.status === "idle").length;
 
   return (
-    <div className="flex flex-col lg:flex-row w-full gap-6">
-      {/* Left Column: Input & Settings */}
+    <div className="flex flex-col lg:flex-row w-full gap-6 items-start">
+      {/* Left Column: Queue Input & Output Format */}
       <div className="w-full lg:w-5/12 flex flex-col gap-4 shrink-0">
-        <div className="bg-white border border-slate-200 shadow-sm rounded-2xl flex flex-col overflow-hidden p-6">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="font-semibold text-slate-800">Link Queue <span className="ml-2 text-xs font-normal text-slate-500">{validUrls.length} / 100 Valid</span></h2>
+        <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl flex flex-col p-6">
+          <div className="flex justify-between items-center mb-4">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="font-display font-semibold text-base text-[#14181F] dark:text-white">
+                Link Queue
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                {validUrls.length} / 100 valid
+              </span>
+            </div>
             <button
+              type="button"
               onClick={() => setInputText("")}
               disabled={isProcessing || inputText.length === 0}
-              className="text-xs text-indigo-600 font-medium hover:underline disabled:opacity-50"
+              className="text-xs text-[#E04F26] font-semibold hover:underline disabled:opacity-40 whitespace-nowrap"
             >
               Clear All
             </button>
           </div>
-          
+
           <textarea
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             disabled={isProcessing}
-            placeholder="Paste your YouTube links here (one per line)..."
-            className="w-full min-h-[200px] lg:min-h-[300px] p-4 text-sm font-mono leading-relaxed text-slate-600 focus:outline-none resize-y bg-slate-50 border border-slate-200 rounded-xl focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all disabled:opacity-50"
+            placeholder="Paste YouTube video, playlist, or @channel links (one per line)..."
+            className="w-full min-h-[210px] lg:min-h-[280px] p-4 text-xs sm:text-sm font-mono leading-relaxed text-[#14181F] dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none resize-y bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:border-[#E04F26] focus:ring-1 focus:ring-[#E04F26] transition-colors disabled:opacity-50"
           />
-          
+
           {tooMany && (
-            <div className="mt-4">
-              <p className="text-red-500 text-xs flex items-center gap-1.5">
-                <Settings2 className="w-3.5 h-3.5" />
+            <div className="mt-3">
+              <p className="text-red-600 dark:text-red-400 text-xs flex items-center gap-1.5 font-medium">
+                <Settings2 className="w-3.5 h-3.5 shrink-0" />
                 Maximum 100 links allowed per batch.
               </p>
             </div>
           )}
 
-          <div className="mt-6 p-4 bg-slate-50 border border-slate-200 rounded-xl">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Batch Settings</span>
+          <div className="mt-5 pt-5 border-t border-zinc-200/80 dark:border-zinc-800 space-y-4">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs text-zinc-600 dark:text-zinc-300 font-semibold">
+                Output Audio Quality
+              </label>
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value as AudioFormat)}
+                disabled={isProcessing}
+                className="text-sm bg-[#F6F6F4] dark:bg-[#0D1015] text-[#14181F] dark:text-zinc-100 border border-zinc-200 dark:border-zinc-800 rounded-lg px-3 py-2.5 focus:ring-1 focus:ring-[#E04F26] focus:border-[#E04F26] outline-none disabled:opacity-50 transition-colors"
+              >
+                <option value="mp3_best">MP3 · 320 kbps (Best Quality)</option>
+                <option value="mp3_medium">MP3 · 192 kbps (Standard)</option>
+                <option value="mp3_low">MP3 · 128 kbps (Compact)</option>
+              </select>
             </div>
-            <div className="grid grid-cols-1 gap-4">
-              <div className="flex flex-col gap-1">
-                <label className="text-[10px] text-slate-500 font-bold uppercase">Format</label>
-                <select 
-                  value={format}
-                  onChange={(e) => setFormat(e.target.value as AudioFormat)}
-                  disabled={isProcessing}
-                  className="text-sm bg-white border border-slate-200 rounded-lg px-3 py-2 focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:opacity-50 transition-all"
-                >
-                  <option value="mp3_best">MP3 (Best Quality)</option>
-                  <option value="mp3_medium">MP3 (Medium Quality)</option>
-                  <option value="mp3_low">MP3 (Low Quality)</option>
-                </select>
-              </div>
-              <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg">
-                <p className="text-[10px] text-amber-700 leading-relaxed font-medium">
-                  <strong>Auto-Rotation Active:</strong> User-Agents are automatically set and rotated on retries. 
-                  If YouTube still blocks downloads from this IP, add working <strong>Proxies</strong> (or optional personal <strong>Cookies</strong>) in Settings.
-                </p>
-              </div>
-            </div>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              User-Agent profiles rotate automatically on retries. If YouTube blocks this server IP, add cookies.txt or a proxy in Settings.
+            </p>
           </div>
         </div>
-        
+
         <button
+          type="button"
           onClick={handleStart}
           disabled={isProcessing || validUrls.length === 0 || tooMany}
-          className="w-full py-4 bg-indigo-600 rounded-2xl font-bold text-lg text-white hover:bg-indigo-700 active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-indigo-600 flex justify-center items-center gap-2 shadow-lg shadow-indigo-200"
+          className="w-full py-3.5 px-6 bg-[#E04F26] hover:bg-[#C83F1A] rounded-xl font-display font-semibold text-base text-white active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-[#E04F26] flex justify-center items-center gap-2 whitespace-nowrap"
         >
           {isProcessing ? (
-            <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-              Processing...
-            </span>
+            <>
+              <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+              Converting Queue...
+            </>
           ) : (
-            <span className="flex items-center gap-2">
-              <Play className="w-5 h-5 fill-current" />
-              Initialize Processing
-            </span>
+            <>
+              <Play className="w-4 h-4 fill-current" />
+              Start Conversion
+            </>
           )}
         </button>
       </div>
 
-      {/* Right Column: Processing Queue & Results */}
+      {/* Right Column: Live Conversion Queue & ZIP Package */}
       <div className="w-full lg:w-7/12 flex flex-col">
         {!isProcessing && queue.length === 0 ? (
-          <div className="bg-white border border-slate-200 shadow-sm rounded-2xl flex flex-col items-center justify-center text-center p-8 min-h-[300px]">
-            <div className="w-16 h-16 rounded-2xl bg-indigo-50 flex items-center justify-center mb-6">
-              <Download className="w-6 h-6 text-indigo-600" />
+          <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl flex flex-col items-center justify-center text-center p-10 min-h-[340px]">
+            <div className="w-14 h-14 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 flex items-center justify-center mb-5 text-[#E04F26]">
+              <Download className="w-6 h-6" />
             </div>
-            <h3 className="text-xl font-bold text-slate-900 mb-2">Ready to convert</h3>
-            <p className="text-slate-500 max-w-xs text-sm leading-relaxed">
-              Paste your links on the left and start the capture. The application will automatically fetch metadata and package your files.
+            <h3 className="font-display text-xl font-semibold text-[#14181F] dark:text-white mb-2">
+              Ready to convert
+            </h3>
+            <p className="text-zinc-500 dark:text-zinc-400 max-w-sm text-sm leading-relaxed">
+              Add YouTube video, playlist, or channel links on the left to convert every track to tagged MP3 files and bundle them into a ZIP archive.
             </p>
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 shadow-sm rounded-2xl flex flex-col overflow-hidden p-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 sm:gap-0 mb-5">
-              <h2 className="font-semibold text-slate-800">Active Workbench</h2>
-              <div className="flex flex-wrap gap-2">
+          <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+              <h2 className="font-display font-semibold text-base text-[#14181F] dark:text-white">
+                Conversion Queue
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
                 {activeItems.length > 0 && (
-                  <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase border border-indigo-100">
+                  <span className="text-[#E04F26] font-semibold">
                     {activeItems.length} Active
                   </span>
                 )}
-                {waitingCount > 0 && (
-                  <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase border border-amber-100">
-                    {waitingCount} Queued
-                  </span>
+                {activeItems.length > 0 && (waitingCount > 0 || completedCount > 0 || errorCount > 0) && (
+                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
                 )}
-                <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase border border-emerald-100">
-                  {completedCount} Complete
+                {waitingCount > 0 && (
+                  <>
+                    <span className="text-amber-700 dark:text-amber-400">{waitingCount} Queued</span>
+                    <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
+                  </>
+                )}
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {completedCount} Ready
                 </span>
                 {errorCount > 0 && (
-                  <span className="px-3 py-1 rounded-full bg-red-50 text-red-700 text-[10px] font-bold uppercase border border-red-100">
-                    {errorCount} Errors
-                  </span>
+                  <>
+                    <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
+                    <span className="text-red-600 dark:text-red-400 font-semibold">
+                      {errorCount} Failed
+                    </span>
+                  </>
                 )}
               </div>
             </div>
 
             {isProcessing && queue.length > 0 && (
-              <div className="mb-5 p-4 bg-indigo-50/70 border border-indigo-100 rounded-xl flex flex-col gap-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-indigo-900">
-                  <span>
+              <div className="px-6 py-3.5 bg-[#F6F6F4] dark:bg-[#0D1015]/70 border-b border-zinc-200 dark:border-zinc-800 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold tabular-nums text-[#14181F] dark:text-zinc-100">
                     Processed {completedCount + errorCount} of {queue.length} videos ({Math.round(((completedCount + errorCount) / queue.length) * 100)}%)
                   </span>
                   {activeItems.length > 0 && (
-                    <span className="text-indigo-700 truncate max-w-full sm:max-w-md">
-                      Working on: {activeItems.map((a) => a.metadata?.title || a.videoId || a.originalUrl).join(" · ")}
+                    <span className="text-zinc-600 dark:text-zinc-400 truncate max-w-full sm:max-w-md">
+                      Active: {activeItems.map((a) => a.metadata?.title || a.videoId || a.originalUrl).join(" · ")}
                     </span>
                   )}
                 </div>
-                <div className="w-full bg-white rounded-full h-2.5 overflow-hidden border border-indigo-100">
+                <div className="w-full bg-zinc-200 dark:bg-zinc-800 rounded-full h-2 overflow-hidden">
                   <div
-                    className="bg-indigo-600 h-full transition-all duration-300 ease-out"
+                    className="bg-[#E04F26] h-full transition-all duration-300 ease-out"
                     style={{ width: `${((completedCount + errorCount) / queue.length) * 100}%` }}
                   />
                 </div>
@@ -514,49 +528,38 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
             )}
 
             {errorCount > 0 && (
-              <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-4 shadow-sm animate-in fade-in slide-in-from-top-2 duration-300">
-                <div className="shrink-0">
-                  <div className="w-8 h-8 rounded-full bg-red-100 flex items-center justify-center text-red-600">
-                    <span className="font-bold text-lg">!</span>
-                  </div>
-                </div>
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm font-bold text-red-900">Why are downloads failing?</p>
-                  <p className="text-xs text-red-700 leading-relaxed font-medium">
-                    YouTube frequently blocks automated requests from cloud servers. This can result in <span className="underline decoration-red-300">"Bot Detection"</span> or <span className="underline decoration-red-300">"Proxy Errors"</span>.
+              <div className="mx-6 mt-5 p-4 bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-red-800 dark:text-red-300">
+                    Some tracks were blocked by YouTube from this server IP.
                   </p>
-                  <div className="mt-1 flex flex-col gap-2 bg-white/50 p-3 rounded-xl border border-red-100">
-                    <p className="text-[11px] text-red-800 font-bold uppercase tracking-wider">Solution:</p>
-                    <p className="text-xs text-red-800 leading-relaxed">
-                      1. <strong>User-Agent rotation</strong> is configured automatically across all browser presets.<br />
-                      2. Failed downloads automatically try all fallback extractors (<strong>yt-dlp</strong>, <strong>Innertube</strong>, &amp; <strong>ytdl-core</strong>).<br />
-                      3. To resolve YouTube bot detection from this server IP, upload your exported <strong>cookies.txt</strong> or add a working <strong>Proxy</strong> in Settings.
-                    </p>
-                    {onOpenSettings && (
-                      <button
-                        type="button"
-                        onClick={onOpenSettings}
-                        className="mt-1 self-start inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-semibold hover:bg-red-700 transition-colors"
-                      >
-                        <Settings2 className="w-3.5 h-3.5" />
-                        Open Settings
-                      </button>
-                    )}
-                  </div>
+                  <p className="text-xs text-red-700/90 dark:text-red-400">
+                    Upload your exported cookies.txt or add a working proxy in Settings to bypass verification checks.
+                  </p>
                 </div>
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="shrink-0 self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    Open Settings
+                  </button>
+                )}
               </div>
             )}
 
-            <div className="overflow-x-auto overflow-y-auto max-h-[480px] w-full border border-slate-100 rounded-xl">
+            <div className="overflow-x-auto overflow-y-auto max-h-[480px] w-full custom-scrollbar">
               <table className="w-full text-left border-collapse min-w-[500px]">
-                <thead className="bg-slate-50 border-b border-slate-100 sticky top-0 z-10">
-                  <tr className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
-                    <th className="px-4 sm:px-6 py-3">Video / Asset Title</th>
+                <thead className="bg-[#F6F6F4] dark:bg-[#11151C] border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-10">
+                  <tr className="text-[11px] text-zinc-500 dark:text-zinc-400 font-semibold">
+                    <th className="px-4 sm:px-6 py-3">Track</th>
                     <th className="px-4 sm:px-6 py-3">Status</th>
-                    <th className="px-4 sm:px-6 py-3 text-right">Action</th>
+                    <th className="px-4 sm:px-6 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="text-sm divide-y divide-slate-100">
+                <tbody className="text-sm divide-y divide-zinc-100 dark:divide-zinc-800/80">
                   <AnimatePresence>
                     {queue.map((item, idx) => (
                       <QueueItemCard key={item.id} item={item} index={idx} />
@@ -566,25 +569,22 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               </table>
             </div>
 
-            {/* Summary Bar */}
             {isDone && zipBlob && (
-              <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 sm:gap-0">
-                <div className="flex gap-8">
-                  <div className="flex flex-col">
-                    <span className="text-[10px] text-slate-400 font-bold uppercase">Total Files</span>
-                    <span className="text-sm font-semibold text-slate-700">{completedCount} items</span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[10px] text-slate-400 font-bold uppercase">Package Format</span>
-                    <span className="text-sm font-semibold text-slate-700">ZIP Archive</span>
-                  </div>
+              <div className="px-6 py-4 bg-[#F6F6F4] dark:bg-[#11151C] border-t border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div className="flex items-center gap-4 text-xs text-zinc-600 dark:text-zinc-300 tabular-nums">
+                  <span>
+                    <strong className="font-semibold text-[#14181F] dark:text-white">{completedCount}</strong> MP3 files ready
+                  </span>
+                  <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">·</span>
+                  <span>ZIP Archive</span>
                 </div>
                 <button
+                  type="button"
                   onClick={handleDownload}
-                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 bg-emerald-600 text-white font-bold rounded-lg hover:bg-emerald-700 transition-colors shadow-md"
+                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap"
                 >
-                  <Download className="w-5 h-5" />
-                  Download All (.ZIP)
+                  <Download className="w-4 h-4" />
+                  Download ZIP
                 </button>
               </div>
             )}

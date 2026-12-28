@@ -548,7 +548,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     onSendToBatch(ytUrls);
     const skipped = targetItems.length - ytUrls.length;
     toast.success(
-      `Sent ${ytUrls.length} YouTube item${ytUrls.length === 1 ? "" : "s"} to Batch Downloader${skipped > 0 ? ` (${skipped} non-YouTube skipped)` : ""}`
+      `Sent ${ytUrls.length} YouTube item${ytUrls.length === 1 ? "" : "s"} to Batch Studio${skipped > 0 ? ` (${skipped} non-YouTube skipped)` : ""}`
     );
   };
 
@@ -558,15 +558,15 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
   return (
     <div className="flex flex-col w-full gap-6">
       {/* Header & Bulk URL Input */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm">
+      <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-4">
           <div>
-            <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-              <FileText className="w-5 h-5 text-indigo-600" />
-              Bulk Title Extractor &amp; Multi-Source MP3 Fetcher
+            <h2 className="font-display text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
+              <FileText className="w-5 h-5 text-[#E04F26]" />
+              Title Fetcher &amp; Multi-Source Audio Lookup
             </h2>
-            <p className="text-sm text-slate-500 mt-1">
-              Paste any mix of channels (extracts all videos ordered by date, up to 1,500 per channel), playlists, videos, SoundCloud, Audius, Internet Archive, Bandcamp, Mixcloud, Dailymotion, Vimeo, direct <code>.mp3</code> links, or plain song titles.
+            <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
+              Paste any mix of channels (up to 1,500 videos ordered by date), playlists, videos, SoundCloud, Audius, Internet Archive, Bandcamp, Mixcloud, Dailymotion, Vimeo, direct <code className="font-mono text-xs text-zinc-700 dark:text-zinc-300">.mp3</code> links, or plain song titles.
             </p>
           </div>
         </div>
@@ -577,16 +577,16 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
           placeholder={
             "Paste ANY mix of links or song titles (one per line):\nhttps://www.youtube.com/playlist?list=...\nhttps://soundcloud.com/artist/track\nhttps://audius.co/artist/track\nhttps://archive.org/details/item-id\nhttps://example.com/audio.mp3\nLofi chill study beats"
           }
-          className="w-full h-36 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-mono text-xs sm:text-sm resize-y text-slate-800 placeholder:text-slate-400"
+          className="w-full h-36 px-4 py-3 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] font-mono text-xs sm:text-sm resize-y text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
         />
 
         <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
+          <div className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
             {parsedInputStats.unique.length === 0 ? (
               <span>Auto-detects YouTube, SoundCloud, Audius, Archive, Bandcamp, direct MP3 URLs, and song titles (up to 50 lines).</span>
             ) : (
               <span>
-                <strong className="text-slate-700">{parsedInputStats.validCount}</strong> item{parsedInputStats.validCount === 1 ? "" : "s"} auto-detected
+                <strong className="text-zinc-900 dark:text-zinc-100">{parsedInputStats.validCount}</strong> item{parsedInputStats.validCount === 1 ? "" : "s"} auto-detected
                 {parsedInputStats.youtube > 0 ? ` · ${parsedInputStats.youtube} YouTube` : ""}
                 {parsedInputStats.soundcloud > 0 ? ` · ${parsedInputStats.soundcloud} SoundCloud` : ""}
                 {parsedInputStats.audius > 0 ? ` · ${parsedInputStats.audius} Audius` : ""}
@@ -595,7 +595,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                 {parsedInputStats.media > 0 ? ` · ${parsedInputStats.media} Media` : ""}
                 {parsedInputStats.query > 0 ? ` · ${parsedInputStats.query} Title search` : ""}
                 {parsedInputStats.invalid > 0 ? (
-                  <span className="text-amber-600"> · {parsedInputStats.invalid} unsupported</span>
+                  <span className="text-amber-600 dark:text-amber-400"> · {parsedInputStats.invalid} unsupported</span>
                 ) : null}
               </span>
             )}
@@ -613,7 +613,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                   setFilterText("");
                 }}
                 disabled={isExtracting || isBulkFetching}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-slate-200 transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors disabled:opacity-50"
               >
                 <Trash2 className="w-4 h-4" />
                 Clear
@@ -623,7 +623,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               type="button"
               onClick={handleExtract}
               disabled={isExtracting || parsedInputStats.validCount === 0}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 text-white rounded-xl text-xs font-bold uppercase tracking-wider hover:bg-indigo-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#E04F26] text-white rounded-lg text-xs font-semibold uppercase tracking-wider hover:bg-[#C83F1A] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isExtracting ? (
                 <>
@@ -643,10 +643,10 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
 
       {/* Partial Errors */}
       {extractErrors.length > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="text-xs text-amber-800 space-y-1 min-w-0">
-            <p className="font-bold uppercase tracking-wider">
+        <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-4 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1 min-w-0">
+            <p className="font-semibold uppercase tracking-wider">
               {extractErrors.length} item{extractErrors.length === 1 ? "" : "s"} could not be extracted
             </p>
             <ul className="space-y-1 break-all">
@@ -662,25 +662,25 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
 
       {/* Results Section */}
       {items.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+        <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden">
           {/* Toolbar */}
-          <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/70 flex flex-col gap-4">
+          <div className="p-4 sm:p-5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-[#0D1015]/50 flex flex-col gap-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="relative flex-1 sm:flex-none sm:w-64">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={filterText}
                     onChange={(e) => setFilterText(e.target.value)}
                     placeholder="Filter extracted titles..."
-                    className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full pl-9 pr-3 py-2 bg-white dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26]"
                   />
                 </div>
                 <select
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as DateSortOrder)}
-                  className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  className="px-3 py-2 bg-white dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26]"
                   aria-label="Date order"
                 >
                   <option value="newest">Date: Newest first</option>
@@ -690,7 +690,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                 <select
                   value={sourceMode}
                   onChange={(e) => setSourceMode(e.target.value as AudioSourceOption)}
-                  className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  className="px-3 py-2 bg-white dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26]"
                   aria-label="MP3 source"
                 >
                   <option value="auto">Auto (All Sources)</option>
@@ -699,18 +699,18 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                   <option value="archive">Internet Archive</option>
                   <option value="youtube">YouTube</option>
                 </select>
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={appendMp3}
                     onChange={(e) => setAppendMp3(e.target.checked)}
-                    className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                    className="w-4 h-4 accent-[#E04F26] rounded border-zinc-300 dark:border-zinc-700"
                   />
-                  Show as <code>.mp3</code>
+                  Show as <code className="font-mono text-xs">.mp3</code>
                 </label>
               </div>
 
-              <div className="text-xs text-slate-500 font-medium">
+              <div className="text-xs text-zinc-500 dark:text-zinc-400 font-medium tabular-nums">
                 {isBulkFetching
                   ? `Fetching ${bulkProgress.done}/${bulkProgress.total} (${bulkProgress.ok} ready)`
                   : selectedItems.length > 0
@@ -732,7 +732,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               <button
                 type="button"
                 onClick={handleCopyBulk}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white rounded-lg text-xs font-semibold hover:bg-indigo-700 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#E04F26] text-white rounded-lg text-xs font-semibold hover:bg-[#C83F1A] transition-colors"
               >
                 {copiedId === "bulk" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 Copy {selectedItems.length > 0 ? `Selected (${selectedItems.length})` : "All"}
@@ -740,7 +740,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               <button
                 type="button"
                 onClick={handleExportTxt}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-lg text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export .TXT
@@ -748,7 +748,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               <button
                 type="button"
                 onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold hover:bg-slate-100 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-lg text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export .CSV
@@ -756,10 +756,10 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               <button
                 type="button"
                 onClick={handleSendToDownloader}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-emerald-200 text-emerald-700 rounded-lg text-xs font-semibold hover:bg-emerald-50 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-[#151921] border border-[#E04F26]/30 dark:border-[#E04F26]/40 text-[#E04F26] rounded-lg text-xs font-semibold hover:bg-[#E04F26]/5 transition-colors"
               >
                 <ListPlus className="w-3.5 h-3.5" />
-                Send to Downloader
+                Send to Batch Studio
               </button>
             </div>
           </div>
@@ -767,25 +767,25 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
           {/* Table */}
           <div className="overflow-x-auto w-full">
             <table className="w-full text-left border-collapse min-w-[760px]">
-              <thead className="bg-slate-50 border-b border-slate-200">
-                <tr className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+              <thead className="bg-zinc-50 dark:bg-[#0D1015]/60 border-b border-zinc-200 dark:border-zinc-800">
+                <tr className="text-[11px] uppercase tracking-wider text-zinc-500 dark:text-zinc-400 font-semibold">
                   <th className="px-4 py-3 w-10">
                     <input
                       type="checkbox"
                       checked={allVisibleSelected}
                       onChange={toggleSelectAll}
-                      className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer"
+                      className="w-4 h-4 accent-[#E04F26] rounded border-zinc-300 dark:border-zinc-700 cursor-pointer"
                       aria-label="Select all visible titles"
                     />
                   </th>
-                  <th className="px-3 py-3 w-12">#</th>
+                  <th className="px-3 py-3 w-12 font-mono">#</th>
                   <th className="px-4 py-3">Title</th>
                   <th className="px-4 py-3 w-36">Date</th>
                   <th className="px-4 py-3 w-36">Source</th>
                   <th className="px-4 py-3 text-right">Direct MP3 &amp; Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80 text-sm">
                 {filteredItems.map((item, idx) => {
                   const displayTitle = formatDisplayTitle(item.title);
                   const isSelected = selectedIds.has(item.id);
@@ -793,29 +793,29 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                   return (
                     <tr
                       key={item.id}
-                      className={`hover:bg-slate-50/80 transition-colors ${isSelected ? "bg-indigo-50/30" : ""}`}
+                      className={`hover:bg-zinc-50/80 dark:hover:bg-zinc-800/40 transition-colors ${isSelected ? "bg-[#E04F26]/[0.04] dark:bg-[#E04F26]/[0.08]" : ""}`}
                     >
                       <td className="px-4 py-3">
                         <input
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => toggleSelect(item.id)}
-                          className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer"
+                          className="w-4 h-4 accent-[#E04F26] rounded border-zinc-300 dark:border-zinc-700 cursor-pointer"
                           aria-label={`Select ${item.title}`}
                         />
                       </td>
-                      <td className="px-3 py-3 text-xs font-mono text-slate-400">
+                      <td className="px-3 py-3 text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
                         {idx + 1}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-start gap-2 min-w-0">
-                          <span className="font-medium text-slate-800 break-words">{displayTitle}</span>
+                          <span className="font-medium text-zinc-900 dark:text-zinc-100 break-words">{displayTitle}</span>
                           {item.url && (
                             <a
                               href={item.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-slate-400 hover:text-indigo-600 shrink-0 mt-0.5"
+                              className="text-zinc-400 dark:text-zinc-500 hover:text-[#E04F26] shrink-0 mt-0.5"
                               title="Open source link"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
@@ -823,14 +823,14 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">
+                      <td className="px-4 py-3 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap tabular-nums">
                         {item.publishedText || "—"}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-300 block">
                           {item.sourceType}
                         </span>
-                        <span className="text-xs text-slate-400 truncate block max-w-[140px]" title={item.source}>
+                        <span className="text-xs text-zinc-400 dark:text-zinc-500 truncate block max-w-[140px]" title={item.source}>
                           {item.source}
                         </span>
                       </td>
@@ -850,7 +850,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                             type="button"
                             onClick={() => handleOpenSourceFinder(item)}
                             disabled={isBulkFetching}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-md text-xs font-semibold hover:bg-indigo-100 transition-colors disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 rounded-md text-xs font-semibold hover:border-[#E04F26]/50 hover:text-[#E04F26] transition-colors disabled:opacity-50"
                             title="Search and pick from SoundCloud, Audius, and Internet Archive"
                           >
                             <Search className="w-3.5 h-3.5" />
@@ -859,11 +859,11 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                           <button
                             type="button"
                             onClick={() => copyText(displayTitle, item.id, "Title copied")}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 text-slate-700 rounded-md text-xs font-semibold hover:bg-slate-200 transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 rounded-md text-xs font-semibold hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
                             title="Copy title"
                           >
                             {copiedId === item.id ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
@@ -877,7 +877,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
               </tbody>
             </table>
             {filteredItems.length === 0 && (
-              <div className="p-8 text-center text-sm text-slate-500">
+              <div className="p-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
                 No extracted titles match your filter.
               </div>
             )}
@@ -887,17 +887,17 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
 
       {/* Multi-Source Picker Modal */}
       {searchTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
+        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#151921] rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="font-bold text-slate-800 text-base">Choose MP3 Source</h3>
-                <p className="text-xs text-slate-500 truncate mt-0.5">{searchTarget.title}</p>
+                <h3 className="font-display font-semibold text-zinc-900 dark:text-zinc-100 text-base">Choose MP3 Source</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">{searchTarget.title}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setSearchTarget(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+                className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800"
                 aria-label="Close source picker"
               >
                 <X className="w-5 h-5" />
@@ -906,25 +906,25 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
 
             <div className="p-5 overflow-y-auto flex-1">
               {isSearchingSources ? (
-                <div className="py-10 flex flex-col items-center justify-center gap-2 text-slate-500 text-sm">
-                  <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+                <div className="py-10 flex flex-col items-center justify-center gap-2 text-zinc-500 dark:text-zinc-400 text-sm">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#E04F26]" />
                   Searching SoundCloud, Audius, and Internet Archive...
                 </div>
               ) : sourceHits.length === 0 ? (
-                <div className="py-10 text-center text-sm text-slate-500">
+                <div className="py-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
                   No direct matches found across SoundCloud, Audius, or Internet Archive.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
                   {sourceHits.map((hit) => {
                     const key = `${hit.source}-${hit.id}`;
                     const busy = fetchingId === key;
                     return (
                       <div key={key} className="py-3 flex items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-800 truncate">{hit.title}</div>
-                          <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
-                            <span className="uppercase font-semibold tracking-wider text-indigo-600">
+                          <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">{hit.title}</div>
+                          <div className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-2 mt-0.5 tabular-nums">
+                            <span className="uppercase font-semibold tracking-wider text-[#E04F26]">
                               {hit.source}
                             </span>
                             <span className="truncate">{hit.artist}</span>

@@ -126,17 +126,22 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
   };
 
   return (
-    <button 
+    <button
+      type="button"
       onClick={handlePlayToggle}
-      className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition-colors shrink-0"
+      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+        isPlaying
+          ? "bg-[#E04F26] border-[#E04F26] text-white"
+          : "bg-[#F6F6F4] dark:bg-[#1B202A] border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:text-[#E04F26] hover:border-[#E04F26]"
+      }`}
       title={isPlaying ? "Stop Preview" : "Play Preview"}
     >
       {isAudioLoading ? (
          <Loader2 className="w-4 h-4 animate-spin" />
       ) : isPlaying ? (
-         <Square className="w-4 h-4 fill-current" />
+         <Square className="w-3.5 h-3.5 fill-current" />
       ) : (
-         <Play className="w-4 h-4 fill-current" />
+         <Play className="w-3.5 h-3.5 fill-current" />
       )}
     </button>
   );

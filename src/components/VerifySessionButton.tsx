@@ -7,9 +7,9 @@ export function VerifySessionButton() {
       href="https://www.youtube.com"
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium transition-colors"
+      className="inline-flex items-center gap-2 px-4 py-2 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
     >
-      <ExternalLink className="w-4 h-4" />
+      <ExternalLink className="w-4 h-4 text-[#E04F26]" />
       Verify Browser Session
     </a>
   );
