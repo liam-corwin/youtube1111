@@ -13,6 +13,9 @@ export interface QueueItem {
     author: string;
     thumbnail: string;
   };
+  blobUrl?: string;
+  audioSource?: string;
+  format?: AudioFormat;
   error?: string;
 }
 

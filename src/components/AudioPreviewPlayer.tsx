@@ -12,12 +12,17 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
   const [isPlaying, setIsPlaying] = useState(false);
   const [isAudioLoading, setIsAudioLoading] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ownedObjectUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = "";
+      }
+      if (ownedObjectUrlRef.current) {
+        try { URL.revokeObjectURL(ownedObjectUrlRef.current); } catch {}
+        ownedObjectUrlRef.current = null;
       }
     };
   }, []);
@@ -33,16 +38,26 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
       if (!audioRef.current) {
         setIsAudioLoading(true);
         try {
+          if (url.startsWith("blob:")) {
+            const audio = new Audio(url);
+            audio.oncanplaythrough = () => setIsAudioLoading(false);
+            audio.onended = () => setIsPlaying(false);
+            audioRef.current = audio;
+            await audio.play();
+            setIsPlaying(true);
+            return;
+          }
+
           const ytCookies = localStorage.getItem("yt_cookies") || "";
           const activeUA = getActiveUserAgent();
           const ytProxy = getProxy();
           let res: Response;
-          if (url.startsWith('/api/audio?')) {
+          if (url.startsWith("/api/audio?")) {
             const parsed = new URL(url, window.location.origin);
-            const targetUrl = parsed.searchParams.get('url') || '';
-            res = await fetch('/api/audio', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+            const targetUrl = parsed.searchParams.get("url") || "";
+            res = await fetch("/api/audio", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 url: targetUrl,
                 proxy: ytProxy || undefined,
@@ -63,17 +78,16 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
 
           const contentType = res.headers.get("content-type");
           if (contentType && !contentType.includes("audio") && !contentType.includes("octet-stream")) {
-             // If we got something that isn't audio (like JSON or HTML), it's probably an error that wasn't caught by !res.ok
-             const text = await res.text();
-             if (text.includes("error")) {
-                try {
-                  const json = JSON.parse(text);
-                  throw new Error(json.error || "Unknown server error");
-                } catch(e) {
-                  throw new Error("Invalid audio response from server");
-                }
-             }
-             throw new Error("Received non-audio content from server");
+            const text = await res.text();
+            if (text.includes("error")) {
+              try {
+                const json = JSON.parse(text);
+                throw new Error(json.error || "Unknown server error");
+              } catch {
+                throw new Error("Invalid audio response from server");
+              }
+            }
+            throw new Error("Received non-audio content from server");
           }
 
           const blob = await res.blob();
@@ -81,10 +95,11 @@ export function AudioPreviewPlayer({ url = "/api/mock-audio" }: AudioPreviewPlay
             throw new Error("Server returned empty audio data.");
           }
           const objectUrl = URL.createObjectURL(blob);
+          ownedObjectUrlRef.current = objectUrl;
           audioRef.current = new Audio(objectUrl);
           audioRef.current.oncanplaythrough = () => setIsAudioLoading(false);
           audioRef.current.onended = () => setIsPlaying(false);
-          
+
           await audioRef.current.play();
           setIsPlaying(true);
         } catch (err: any) {

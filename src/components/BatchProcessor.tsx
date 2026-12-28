@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, Download, Settings2 } from "lucide-react";
 import JSZip from "jszip";
 import toast from "react-hot-toast";
@@ -22,6 +22,20 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
   const [isDone, setIsDone] = useState(false);
   const [zipBlob, setZipBlob] = useState<Blob | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const blobUrlsRef = useRef<string[]>([]);
+
+  const revokeAllBlobUrls = () => {
+    for (const u of blobUrlsRef.current) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    blobUrlsRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeAllBlobUrls();
+    };
+  }, []);
 
   // Parse input text into a list of valid video or playlist URLs
   const rawLines = inputText.split("\n").map(l => l.trim()).filter(Boolean);
@@ -30,7 +44,8 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
 
   const handleStart = async () => {
     if (validUrls.length === 0 || tooMany) return;
-    
+
+    revokeAllBlobUrls();
     setIsProcessing(true);
     setIsDone(false);
     setZipBlob(null);
@@ -144,23 +159,34 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
           }
         });
 
-        // 2. Actually download audio
-        const performDownload = async (useAlt = false): Promise<ArrayBuffer | null> => {
+        // 2. Download & convert audio to MP3 at selected bitrate
+        const performDownload = async (useAlt = false): Promise<{ buffer: ArrayBuffer; source: string }> => {
           const attemptUA = useAlt ? getActiveUserAgent(activeUA) : activeUA;
           const attemptProxy = useAlt ? getProxy(ytProxy) : ytProxy;
+          const controller = new AbortController();
+          const timeout = window.setTimeout(() => controller.abort(), 90_000);
 
-          const res = await fetch('/api/audio', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              url: item.originalUrl,
-              proxy: attemptProxy || undefined,
-              cookie: ytCookies || undefined,
-              userAgent: attemptUA || undefined,
-              useAlternativeMethod: useAlt,
-              title: metadata.title || undefined,
-            }),
-          });
+          let res: Response;
+          try {
+            res = await fetch("/api/audio", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              signal: controller.signal,
+              body: JSON.stringify({
+                url: item.originalUrl,
+                proxy: attemptProxy || undefined,
+                cookie: ytCookies || undefined,
+                userAgent: attemptUA || undefined,
+                useAlternativeMethod: useAlt,
+                title: metadata.title || undefined,
+                artist: metadata.author_name || undefined,
+                format,
+              }),
+            });
+          } finally {
+            window.clearTimeout(timeout);
+          }
+
           if (res.headers.get("x-proxy-failed") === "true" && attemptProxy) {
             markProxyFailed(attemptProxy);
           }
@@ -172,75 +198,88 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               throw new Error(errData.error || "Server returned an error instead of audio.");
             }
             const buffer = await res.arrayBuffer();
-            if (buffer.byteLength < 5000) {
+            if (buffer.byteLength < 1024) {
               if (!useAlt) return await performDownload(true);
               throw new Error("Download returned empty data. YouTube may be blocking this request or IP.");
             }
-            return buffer;
+            return {
+              buffer,
+              source: res.headers.get("x-audio-source") || "youtube",
+            };
           } else {
             const errData = await res.json().catch(() => ({}));
             const errMsg = errData.error || `HTTP error ${res.status}`;
             if (errMsg.includes("Proxy error") && attemptProxy) {
               markProxyFailed(attemptProxy);
             }
-            
+
             const nextProxy = getProxy(attemptProxy);
             const hasDifferentProxy = Boolean(nextProxy && nextProxy !== attemptProxy);
-            if (!useAlt && hasDifferentProxy && (
+            const retryable =
               errMsg.includes("bot detection") ||
               errMsg.includes("Proxy error") ||
-              errMsg.includes("empty data") ||
-              errMsg.includes("Incomplete data")
-            )) {
+              errMsg.includes("timed out") ||
+              errMsg.includes("empty data");
+            if (!useAlt && hasDifferentProxy && retryable) {
               return await performDownload(true);
             }
             throw new Error(errMsg);
           }
         };
 
-        let audioBuffer: ArrayBuffer | null = null;
+        let audioBuffer: ArrayBuffer;
+        let audioSource = "youtube";
         try {
-          audioBuffer = await performDownload(false);
+          const downloaded = await performDownload(false);
+          audioBuffer = downloaded.buffer;
+          audioSource = downloaded.source;
         } catch (err: any) {
-           console.warn("Download failed:", err.message);
-           // Clean up the error message for the user
-           let cleanMsg = err.message
-             .split('\n')[0]
-             .replace(/ChildProcessError: /, '')
-             .replace(/ERROR: \[youtube\] [^:]+: /, '')
-             .replace(/Sign in to confirm you’re not a bot/, 'YouTube bot detection triggered')
-             .trim();
-             
-           // If it still looks like a command line error, try to extract the useful part
-           if (cleanMsg.includes("exited with code") || cleanMsg.includes("The command spawned as")) {
-              cleanMsg = "Download failed. YouTube may be blocking this request or IP.";
-           }
-             
-           updateItem({ status: "error", error: cleanMsg, progress: 0 });
-           return false;
-        }
-        
-        updateItem({ status: "tagging", progress: 95 });
+          const rawMsg =
+            err?.name === "AbortError"
+              ? "Download timed out after 90 seconds."
+              : (err?.message || "Failed to download audio.");
+          console.warn("Download failed:", rawMsg);
+          let cleanMsg = rawMsg
+            .split("\n")[0]
+            .replace(/ChildProcessError: /, "")
+            .replace(/ERROR: \[youtube\] [^:]+: /, "")
+            .replace(/Sign in to confirm you’re not a bot/, "YouTube bot detection triggered")
+            .trim();
 
-        // 4. Complete and add to zip
-        if (!audioBuffer || audioBuffer.byteLength < 5000) {
-          updateItem({ status: "error", error: "Downloaded audio was empty.", progress: 0 });
+          if (cleanMsg.includes("exited with code") || cleanMsg.includes("The command spawned as")) {
+            cleanMsg = "Download failed. YouTube may be blocking this request or IP.";
+          }
+
+          updateItem({ status: "error", error: cleanMsg, progress: 0 });
           return false;
         }
 
-        const safeTitle = (metadata.title || item.videoId || "audio").replace(/[^a-z0-9]/gi, '_').toLowerCase();
-        const fileExt = "mp3";
-        const baseName = `${metadata.author_name ? metadata.author_name.replace(/[^a-z0-9]/gi, '_') + ' - ' : ''}${safeTitle}`;
-        let fileName = `${baseName}.${fileExt}`;
+        updateItem({ status: "tagging", progress: 95 });
+
+        // 3. Package into ZIP and keep object URL for instant preview & single download
+        const safeTitle = (metadata.title || item.videoId || "audio")
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const safeAuthor = (metadata.author_name || "")
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const baseName = safeAuthor ? `${safeAuthor} - ${safeTitle}` : safeTitle;
+        let fileName = `${baseName || "audio"}.mp3`;
         let suffix = 2;
         while (usedFileNames.has(fileName)) {
-          fileName = `${baseName}_${suffix++}.${fileExt}`;
+          fileName = `${baseName || "audio"}_${suffix++}.mp3`;
         }
         usedFileNames.add(fileName);
 
+        const mp3Blob = new Blob([audioBuffer], { type: "audio/mpeg" });
+        const blobUrl = URL.createObjectURL(mp3Blob);
+        blobUrlsRef.current.push(blobUrl);
+
         zip.file(fileName, audioBuffer, { binary: true });
 
-        updateItem({ status: "completed", progress: 100 });
+        updateItem({ status: "completed", progress: 100, blobUrl, audioSource, format });
         return true;
       } catch (err) {
         console.error(err);

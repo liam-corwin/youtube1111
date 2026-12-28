@@ -18,18 +18,34 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
   const isProcessing = ["fetching_metadata", "converting", "tagging"].includes(item.status);
 
   const handleDownload = async () => {
+    const fileName = `${(item.metadata?.title || "audio").replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").trim() || "audio"}.mp3`;
+
+    if (item.blobUrl) {
+      const a = document.createElement("a");
+      a.href = item.blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      toast.success("Download started");
+      return;
+    }
+
     try {
       const ytCookies = localStorage.getItem("yt_cookies") || "";
       const activeUA = getActiveUserAgent();
       const ytProxy = getProxy();
-      const res = await fetch('/api/audio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await fetch("/api/audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url: item.originalUrl,
           proxy: ytProxy || undefined,
           cookie: ytCookies || undefined,
           userAgent: activeUA || undefined,
+          title: item.metadata?.title || undefined,
+          artist: item.metadata?.author || undefined,
+          format: item.format || "mp3_best",
         }),
       });
       if (res.headers.get("x-proxy-failed") === "true" && ytProxy) {
@@ -39,7 +55,7 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `HTTP error ${res.status}`);
       }
-      
+
       const blob = await res.blob();
       if (blob.size < 1000) {
         throw new Error("Downloaded audio file is empty.");
@@ -47,7 +63,7 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${item.metadata?.title || 'audio'}.mp3`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -135,7 +151,7 @@ export function QueueItemCard({ item }: QueueItemCardProps) {
       <td className="px-6 py-4 text-right">
         <div className="flex items-center justify-end gap-2">
           {isComplete && (
-            <AudioPreviewPlayer url={`/api/audio?url=${encodeURIComponent(item.originalUrl)}`} />
+            <AudioPreviewPlayer url={item.blobUrl || `/api/audio?url=${encodeURIComponent(item.originalUrl)}`} />
           )}
           {isComplete ? (
             <button 
