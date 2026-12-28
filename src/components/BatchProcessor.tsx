@@ -3,7 +3,7 @@ import { Play, Download, Settings2 } from "lucide-react";
 import JSZip from "jszip";
 import toast from "react-hot-toast";
 import { AudioFormat, QueueItem } from "../types";
-import { extractYouTubeVideoId, isValidYouTubeUrl } from "../lib/utils";
+import { extractYouTubeVideoId, isValidYouTubeInputUrl, isYouTubeCollectionUrl } from "../lib/utils";
 import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
 import { QueueItemCard } from "./QueueItemCard";
@@ -23,9 +23,9 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
   const [zipBlob, setZipBlob] = useState<Blob | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Parse input text into a list of valid URLs
+  // Parse input text into a list of valid video or playlist URLs
   const rawLines = inputText.split("\n").map(l => l.trim()).filter(Boolean);
-  const validUrls = rawLines.filter(isValidYouTubeUrl);
+  const validUrls = rawLines.filter(isValidYouTubeInputUrl);
   const tooMany = validUrls.length > 100;
 
   const handleStart = async () => {
@@ -36,8 +36,57 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
     setZipBlob(null);
     setError(null);
 
+    // Expand any YouTube playlist or channel URLs into individual video URLs first
+    let resolvedUrls: string[] = [];
+    const hasCollection = validUrls.some(isYouTubeCollectionUrl);
+    if (hasCollection) {
+      const expandToast = toast.loading("Expanding YouTube links...");
+      const activeUA = getActiveUserAgent();
+      const activeProxy = getProxy();
+      const headers: Record<string, string> = {};
+      if (activeUA) headers["x-youtube-user-agent"] = activeUA;
+      if (activeProxy) headers["x-youtube-proxy"] = activeProxy;
+
+      for (const u of validUrls) {
+        if (isYouTubeCollectionUrl(u)) {
+          try {
+            const res = await fetch(`/api/channel-videos?url=${encodeURIComponent(u)}`, { headers });
+            if (res.headers.get("x-proxy-failed") === "true" && activeProxy) {
+              markProxyFailed(activeProxy);
+            }
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && Array.isArray(data.videos) && data.videos.length > 0) {
+              for (const v of data.videos) {
+                if (typeof v?.url === "string" && v.url) resolvedUrls.push(v.url);
+              }
+            } else if (extractYouTubeVideoId(u)) {
+              resolvedUrls.push(u);
+            }
+          } catch {
+            if (extractYouTubeVideoId(u)) resolvedUrls.push(u);
+          }
+        } else {
+          resolvedUrls.push(u);
+        }
+      }
+      resolvedUrls = Array.from(new Set(resolvedUrls));
+      if (resolvedUrls.length === 0) {
+        toast.error("Could not extract any videos from the provided YouTube link(s).", { id: expandToast });
+        setIsProcessing(false);
+        return;
+      }
+      if (resolvedUrls.length > 100) {
+        resolvedUrls = resolvedUrls.slice(0, 100);
+        toast.success("Links expanded — queued first 100 videos.", { id: expandToast });
+      } else {
+        toast.success(`Expanded to ${resolvedUrls.length} videos`, { id: expandToast });
+      }
+    } else {
+      resolvedUrls = Array.from(new Set(validUrls));
+    }
+
     // Initialize queue
-    const initialQueue: QueueItem[] = validUrls.map((url, i) => ({
+    const initialQueue: QueueItem[] = resolvedUrls.map((url, i) => ({
       id: `task-${Date.now()}-${i}`,
       originalUrl: url,
       videoId: extractYouTubeVideoId(url),

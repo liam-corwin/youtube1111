@@ -14,6 +14,7 @@ interface ExtractedVideo {
   id: string;
   title: string;
   url: string;
+  publishedText?: string;
 }
 
 interface ChannelExtractorProps {
@@ -72,13 +73,14 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
         setVideos(data.videos);
         setSelectedIds(new Set(data.videos.map((v: ExtractedVideo) => v.id)));
         saveToHistory(channelUrl.trim(), data.videos.length);
-        toast.success(`Successfully extracted ${data.videos.length} videos`);
+        const label = data.playlistTitle ? ` from "${data.playlistTitle}"` : "";
+        toast.success(`Successfully extracted ${data.videos.length} videos${label}`);
       } else {
-        toast.error("No videos found on this channel");
+        toast.error("No videos found for this YouTube link");
       }
     } catch (err: any) {
       console.error(err);
-      toast.error(err?.message || "Failed to extract videos from this channel.");
+      toast.error(err?.message || "Failed to extract videos from this YouTube link.");
     } finally {
       setIsExtracting(false);
     }
@@ -123,9 +125,9 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
     <div className="w-full flex flex-col gap-6 max-w-5xl mx-auto pb-24">
       {/* Input Section */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 shrink-0">
-        <h2 className="text-lg font-semibold text-slate-800 mb-2 sm:mb-4">YouTube Channel Video Links Extractor</h2>
+        <h2 className="text-lg font-semibold text-slate-800 mb-2 sm:mb-4">YouTube Channel, Playlist &amp; Link Extractor</h2>
         <p className="text-sm text-slate-500 mb-4 sm:mb-6">
-          Paste a YouTube channel URL to extract all available video links. You can then select specific videos to download or copy.
+          Paste any YouTube link — channel, <code>@handle</code>, shorts tab, playlist, mix, or single video — to extract video links ready to copy or download.
         </p>
         <div className="mb-4">
           <VerifySessionButton />
@@ -137,7 +139,7 @@ export function ChannelExtractor({ onSendToBatch }: ChannelExtractorProps) {
               type="text"
               value={channelUrl}
               onChange={(e) => setChannelUrl(e.target.value)}
-              placeholder="e.g., https://youtube.com/@channelname"
+              placeholder="Paste any YouTube link: @handle, channel, playlist, shorts, or video..."
               className="w-full pl-12 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/50 transition-all"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {

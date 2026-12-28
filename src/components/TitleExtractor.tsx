@@ -66,10 +66,12 @@ interface TitleExtractorProps {
 }
 
 function classifyInputLine(raw: string): ItemSourceType | "invalid" {
+  if (/^@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(raw)) return "channel";
+
   const looksLikeUrl =
     /^https?:\/\//i.test(raw) ||
     /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(raw) ||
-    /^(?:www\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com|jamendo\.com)/i.test(raw);
+    /^(?:www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com|jamendo\.com)/i.test(raw);
 
   if (!looksLikeUrl) return "query";
 

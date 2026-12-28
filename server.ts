@@ -181,6 +181,25 @@ async function ensureYtDlpBinary(): Promise<string | null> {
   return ytDlpInstallPromise;
 }
 
+function resolveFfmpegBinary(): string | null {
+  const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const candidates = [
+    path.join(process.cwd(), 'node_modules', 'ffmpeg-static', exeName),
+    '/usr/bin/ffmpeg',
+    '/usr/local/bin/ffmpeg',
+  ];
+  for (const p of candidates) {
+    if (isUsableBinary(p)) return p;
+  }
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, exeName);
+    if (isUsableBinary(candidate)) return candidate;
+  }
+  return null;
+}
+
 function isProxyConnectionError(raw: string): boolean {
   const lower = (raw || "").toLowerCase();
   return (
@@ -450,23 +469,50 @@ function getErrorPriority(raw: string): number {
 async function streamToResponse(stream: any, res: express.Response): Promise<number> {
   let bytesWritten = 0;
   let aborted = false;
+  const ffmpegBin = resolveFfmpegBinary();
+  let ffProc: ReturnType<typeof spawn> | null = null;
+  let ffDone: Promise<void> | null = null;
 
   const onClose = () => {
     aborted = true;
+    try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
   };
   res.once('close', onClose);
+
+  const writeOut = (buf: Buffer) => {
+    if (aborted || res.destroyed || buf.length === 0) return;
+    if (bytesWritten === 0 && !res.headersSent) {
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Content-Disposition", `attachment; filename="audio.mp3"`);
+    }
+    bytesWritten += buf.length;
+    res.write(buf);
+  };
+
+  if (ffmpegBin) {
+    ffProc = spawn(
+      ffmpegBin,
+      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', 'pipe:1'],
+      { shell: false, stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    ffProc.stdin?.on('error', () => {});
+    ffProc.stdout?.on('data', writeOut);
+    ffDone = new Promise<void>((resolve, reject) => {
+      ffProc!.on('error', reject);
+      ffProc!.on('close', () => resolve());
+    });
+  }
 
   try {
     const handleChunk = (chunk: any) => {
       if (aborted || res.destroyed) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (buf.length === 0) return;
-      if (bytesWritten === 0 && !res.headersSent) {
-        res.setHeader("Content-Type", "audio/mpeg");
-        res.setHeader("Content-Disposition", `attachment; filename="audio.mp3"`);
+      if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed) {
+        ffProc.stdin.write(buf);
+      } else {
+        writeOut(buf);
       }
-      bytesWritten += buf.length;
-      res.write(buf);
     };
 
     if (stream && typeof stream.getReader === 'function') {
@@ -492,6 +538,13 @@ async function streamToResponse(stream: any, res: express.Response): Promise<num
       throw new Error("Unsupported audio stream returned by extractor.");
     }
 
+    if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed) {
+      ffProc.stdin.end();
+    }
+    if (ffDone) {
+      await ffDone;
+    }
+
     if (bytesWritten === 0 && !aborted) {
       throw new Error("Extractor returned empty audio data.");
     }
@@ -502,6 +555,7 @@ async function streamToResponse(stream: any, res: express.Response): Promise<num
     return bytesWritten;
   } finally {
     res.off('close', onClose);
+    try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
   }
 }
 
@@ -562,16 +616,29 @@ async function tryYtDlp(
 
   console.log(`[yt-dlp] Downloading ${url} via proxy: ${opts.proxy ? normalizeProxyUrl(opts.proxy) : "Direct"}`);
 
+  const ffmpegBin = resolveFfmpegBinary();
+
   try {
     await new Promise<void>((resolve, reject) => {
       const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+      let ffProc: ReturnType<typeof spawn> | null = null;
       let stderrOutput = '';
       let bytesWritten = 0;
       let clientClosed = false;
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        res.off('close', onClose);
+        if (err) reject(err);
+        else resolve();
+      };
 
       const onClose = () => {
         clientClosed = true;
-        if (!proc.killed) proc.kill();
+        try { if (!proc.killed) proc.kill(); } catch {}
+        try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
       };
       res.once('close', onClose);
 
@@ -579,7 +646,7 @@ async function tryYtDlp(
         stderrOutput += chunk.toString();
       });
 
-      proc.stdout?.on('data', (chunk: Buffer) => {
+      const writeChunk = (chunk: Buffer) => {
         if (clientClosed || res.destroyed || chunk.length === 0) return;
         if (bytesWritten === 0 && !res.headersSent) {
           res.setHeader("Content-Type", "audio/mpeg");
@@ -587,27 +654,41 @@ async function tryYtDlp(
         }
         bytesWritten += chunk.length;
         res.write(chunk);
-      });
+      };
+
+      if (ffmpegBin) {
+        ffProc = spawn(
+          ffmpegBin,
+          ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', 'pipe:1'],
+          { shell: false, stdio: ['pipe', 'pipe', 'pipe'] }
+        );
+        proc.stdout?.pipe(ffProc.stdin!);
+        ffProc.stdin?.on('error', () => {});
+        ffProc.stdout?.on('data', writeChunk);
+        ffProc.on('error', (err) => finish(err));
+        ffProc.on('close', () => {
+          if (clientClosed) return finish();
+          if (bytesWritten > 0) {
+            if (!res.writableEnded) res.end();
+            return finish();
+          }
+          finish(new Error(stderrOutput.trim() || `yt-dlp produced no MP3 data.`));
+        });
+      } else {
+        proc.stdout?.on('data', writeChunk);
+        proc.on('close', (code) => {
+          if (clientClosed) return finish();
+          if (bytesWritten > 0 && (code === 0 || bytesWritten > 5000)) {
+            if (!res.writableEnded) res.end();
+            return finish();
+          }
+          finish(new Error(stderrOutput.trim() || `yt-dlp exited with code ${code} and produced no audio data.`));
+        });
+      }
 
       proc.on('error', (err) => {
-        res.off('close', onClose);
-        reject(err);
-      });
-
-      proc.on('close', (code) => {
-        res.off('close', onClose);
-        if (clientClosed) {
-          return resolve();
-        }
-        if (code === 0 && bytesWritten > 0) {
-          if (!res.writableEnded) res.end();
-          return resolve();
-        }
-        if (bytesWritten > 0) {
-          if (!res.writableEnded) res.end();
-          return resolve();
-        }
-        reject(new Error(stderrOutput.trim() || `yt-dlp exited with code ${code} and produced no audio data.`));
+        try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
+        finish(err);
       });
     });
   } finally {
@@ -1105,7 +1186,7 @@ async function startServer() {
 
   const extractChannelFromHtml = async (
     html: string,
-    options?: { rawProxy?: string; maxVideos?: number; onProxyFailed?: () => void }
+    options?: { rawProxy?: string; maxVideos?: number; preferredTab?: string; onProxyFailed?: () => void }
   ): Promise<{ parsed: any; videos: ExtractedVideoEntry[] }> => {
     const parsed = parseYtInitialData(html);
     const videos: ExtractedVideoEntry[] = [];
@@ -1122,7 +1203,7 @@ async function startServer() {
       let nextCont: string | null = null;
       for (const i of arr) {
         if (!i || typeof i !== 'object') continue;
-        const vr = i.richItemRenderer?.content?.videoRenderer;
+        const vr = i.richItemRenderer?.content?.videoRenderer || i.videoRenderer;
         if (vr && vr.videoId) {
           const publishedText = extractDateFromVideoInfo(vr);
           pushUnique({
@@ -1134,11 +1215,12 @@ async function startServer() {
           });
         }
 
-        const lv = i.richItemRenderer?.content?.lockupViewModel;
+        const lv = i.richItemRenderer?.content?.lockupViewModel || i.lockupViewModel;
         if (lv) {
           const videoId = lv.contentId;
+          const cType = String(lv.contentType || '');
           const title = lv.metadata?.lockupMetadataViewModel?.title?.content;
-          if (videoId && title && lv.contentType === "LOCKUP_CONTENT_TYPE_VIDEO") {
+          if (videoId && title && (!cType || cType === "LOCKUP_CONTENT_TYPE_VIDEO")) {
             const publishedText = extractDateFromLockup(lv);
             pushUnique({
               id: videoId,
@@ -1148,6 +1230,34 @@ async function startServer() {
               publishedTs: parseRelativeDateToTs(publishedText),
             });
           }
+        }
+
+        const slv = i.richItemRenderer?.content?.shortsLockupViewModel || i.shortsLockupViewModel;
+        if (slv) {
+          const videoId =
+            slv.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId ||
+            (typeof slv.entityId === 'string' ? slv.entityId.replace(/^shorts-shelf-item-/, '') : '');
+          const title =
+            slv.overlayMetadata?.primaryText?.content ||
+            slv.accessibilityText ||
+            '';
+          if (videoId && /^[0-9A-Za-z_-]{11}$/.test(videoId) && title) {
+            pushUnique({
+              id: videoId,
+              title: String(title).trim(),
+              url: `https://youtube.com/shorts/${videoId}`,
+            });
+          }
+        }
+
+        const reel = i.richItemRenderer?.content?.reelItemRenderer || i.reelItemRenderer;
+        if (reel && reel.videoId) {
+          const title = reel.headline?.simpleText || reel.headline?.runs?.[0]?.text || `Short ${reel.videoId}`;
+          pushUnique({
+            id: reel.videoId,
+            title: String(title).trim(),
+            url: `https://youtube.com/shorts/${reel.videoId}`,
+          });
         }
 
         const token =
@@ -1162,12 +1272,17 @@ async function startServer() {
 
     if (parsed) {
       const tabs = parsed.contents?.twoColumnBrowseResultsRenderer?.tabs;
+      const pref = (options?.preferredTab || 'videos').toLowerCase();
       const videosTab =
+        tabs?.find((t: any) =>
+          new RegExp(`/${pref}/?$`, 'i').test(t.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url || '')
+        ) ||
+        tabs?.find((t: any) => String(t.tabRenderer?.title || '').toLowerCase() === pref) ||
+        tabs?.find((t: any) => t.tabRenderer?.selected) ||
         tabs?.find((t: any) => t.tabRenderer?.title === 'Videos') ||
         tabs?.find((t: any) =>
           /\/videos\/?$/i.test(t.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url || '')
-        ) ||
-        tabs?.find((t: any) => t.tabRenderer?.selected);
+        );
       const items = videosTab?.tabRenderer?.content?.richGridRenderer?.contents;
 
       if (Array.isArray(items) && items.length > 0) {
@@ -1266,14 +1381,15 @@ async function startServer() {
   const extractPlaylistVideos = async (
     playlistId: string,
     rawProxy?: string,
-    onProxyFailed?: () => void
+    onProxyFailed?: () => void,
+    maxVideos = 1500
   ): Promise<{ videos: ExtractedVideoEntry[]; playlistTitle?: string }> => {
     const videos: ExtractedVideoEntry[] = [];
     const seen = new Set<string>();
     let playlistTitle: string | undefined;
 
     const addVideo = (id: string, title: string, publishedText?: string, publishedTs?: number) => {
-      if (!id || seen.has(id)) return;
+      if (!id || seen.has(id) || videos.length >= maxVideos) return;
       seen.add(id);
       videos.push({
         id,
@@ -1284,8 +1400,52 @@ async function startServer() {
       });
     };
 
+    const collectPlaylistNode = (root: any): string | null => {
+      let nextCont: string | null = null;
+      const stack: any[] = [root];
+      while (stack.length > 0) {
+        const node = stack.pop();
+        if (!node || typeof node !== 'object') continue;
+        if (Array.isArray(node)) {
+          for (let idx = node.length - 1; idx >= 0; idx--) {
+            stack.push(node[idx]);
+          }
+          continue;
+        }
+        if (node.playlistVideoRenderer && node.playlistVideoRenderer.videoId) {
+          const vr = node.playlistVideoRenderer;
+          const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || '';
+          if (title) addVideo(vr.videoId, title, extractDateFromVideoInfo(vr));
+          continue;
+        }
+        if (node.lockupViewModel && node.lockupViewModel.contentId) {
+          const lv = node.lockupViewModel;
+          const cType = String(lv.contentType || '');
+          if (!cType || cType === 'LOCKUP_CONTENT_TYPE_VIDEO') {
+            const title = lv.metadata?.lockupMetadataViewModel?.title?.content || '';
+            if (title) addVideo(lv.contentId, title, extractDateFromLockup(lv));
+          }
+          continue;
+        }
+        if (node.continuationItemRenderer) {
+          const token =
+            node.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token ||
+            node.continuationItemRenderer?.button?.buttonRenderer?.command?.continuationCommand?.token;
+          if (typeof token === 'string' && token) {
+            nextCont = token;
+          }
+          continue;
+        }
+        for (const key of Object.keys(node)) {
+          const val = node[key];
+          if (val && typeof val === 'object') stack.push(val);
+        }
+      }
+      return nextCont;
+    };
+
+    const playlistUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
     try {
-      const playlistUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
       const response = await fetchYouTubeHtml(playlistUrl, rawProxy, onProxyFailed);
       if (response.ok) {
         const html = await response.text();
@@ -1296,39 +1456,122 @@ async function startServer() {
             parsed?.header?.playlistHeaderRenderer?.title?.simpleText ||
             parsed?.header?.pageHeaderRenderer?.pageTitle;
 
-          const stack: any[] = [parsed];
-          while (stack.length > 0) {
-            const node = stack.pop();
-            if (!node || typeof node !== 'object') continue;
-            if (Array.isArray(node)) {
-              for (let idx = node.length - 1; idx >= 0; idx--) {
-                stack.push(node[idx]);
+          let continuation = collectPlaylistNode(parsed);
+          const apiKey = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1];
+          const clientVersion = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || '2.20261222.00.00';
+
+          if (continuation && apiKey && videos.length < maxVideos) {
+            const startedAt = Date.now();
+            let pages = 1;
+            while (continuation && pages < 50 && videos.length < maxVideos && Date.now() - startedAt < 25000) {
+              try {
+                const contRes = await fetchWithProxyFallback(
+                  `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'User-Agent': getRandomUserAgent(),
+                      'Accept-Language': 'en-US,en;q=0.9',
+                    },
+                    body: JSON.stringify({
+                      context: {
+                        client: {
+                          clientName: 'WEB',
+                          clientVersion,
+                          hl: 'en',
+                          gl: 'US',
+                        },
+                      },
+                      continuation,
+                    }),
+                    proxyUrl: rawProxy,
+                    timeoutMs: 6000,
+                    onProxyFailed,
+                  }
+                );
+                if (!contRes.ok) break;
+                const contJson: any = await contRes.json();
+                const actions = Array.isArray(contJson?.onResponseReceivedActions)
+                  ? contJson.onResponseReceivedActions
+                  : [];
+                const nextItems =
+                  actions.find((a: any) => Array.isArray(a?.appendContinuationItemsAction?.continuationItems))
+                    ?.appendContinuationItemsAction?.continuationItems ||
+                  actions.find((a: any) => Array.isArray(a?.reloadContinuationItemsCommand?.continuationItems))
+                    ?.reloadContinuationItemsCommand?.continuationItems ||
+                  [];
+                if (!Array.isArray(nextItems) || nextItems.length === 0) break;
+                const prevCount = videos.length;
+                continuation = collectPlaylistNode(nextItems);
+                if (videos.length === prevCount && !continuation) break;
+                pages++;
+              } catch {
+                break;
               }
-              continue;
-            }
-            if (node.playlistVideoRenderer && node.playlistVideoRenderer.videoId) {
-              const vr = node.playlistVideoRenderer;
-              const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || '';
-              if (title) addVideo(vr.videoId, title, extractDateFromVideoInfo(vr));
-              continue;
-            }
-            if (node.lockupViewModel && node.lockupViewModel.contentType === "LOCKUP_CONTENT_TYPE_VIDEO") {
-              const lv = node.lockupViewModel;
-              const title = lv.metadata?.lockupMetadataViewModel?.title?.content || '';
-              if (lv.contentId && title) addVideo(lv.contentId, title, extractDateFromLockup(lv));
-              continue;
-            }
-            for (const key of Object.keys(node)) {
-              const val = node[key];
-              if (val && typeof val === 'object') stack.push(val);
             }
           }
         }
       }
     } catch (err) {
-      console.log("[playlist-extract] HTML fetch failed, trying RSS:", (err as Error).message);
+      console.log("[playlist-extract] HTML fetch failed, trying yt-dlp:", (err as Error).message);
     }
 
+    // Fallback 1: yt-dlp --flat-playlist (handles YouTube Music, RD mixes, and layout changes)
+    if (videos.length === 0) {
+      try {
+        const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
+        if (binary) {
+          const args = [
+            playlistUrl,
+            '--dump-single-json',
+            '--flat-playlist',
+            '--no-warnings',
+            '--quiet',
+            '--no-cache-dir',
+            '--socket-timeout', '10',
+            '--playlist-end', String(maxVideos),
+          ];
+          if (rawProxy) args.push('--proxy', normalizeProxyUrl(rawProxy));
+
+          const data: any = await new Promise((resolve, reject) => {
+            const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+            let out = '';
+            let errOut = '';
+            const timer = setTimeout(() => {
+              try { proc.kill(); } catch {}
+              reject(new Error('Playlist extraction timed out.'));
+            }, 25000);
+            proc.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
+            proc.stderr?.on('data', (c: Buffer) => { errOut += c.toString(); });
+            proc.on('error', (e) => { clearTimeout(timer); reject(e); });
+            proc.on('close', () => {
+              clearTimeout(timer);
+              try {
+                resolve(JSON.parse(out));
+              } catch {
+                reject(new Error(errOut.trim().split('\n')[0] || 'Could not parse playlist JSON.'));
+              }
+            });
+          });
+
+          playlistTitle = playlistTitle || (typeof data?.title === 'string' ? data.title : undefined);
+          if (Array.isArray(data?.entries)) {
+            for (const e of data.entries) {
+              const id = typeof e?.id === 'string' && /^[0-9A-Za-z_-]{11}$/.test(e.id) ? e.id : '';
+              const title = typeof e?.title === 'string' ? e.title : '';
+              if (id && title && title !== '[Deleted video]' && title !== '[Private video]') {
+                addVideo(id, title);
+              }
+            }
+          }
+        }
+      } catch (ytDlpErr) {
+        console.log("[playlist-extract] yt-dlp fallback failed:", (ytDlpErr as Error).message);
+      }
+    }
+
+    // Fallback 2: RSS feed
     if (videos.length === 0) {
       try {
         const parser = new Parser();
@@ -1406,6 +1649,105 @@ async function startServer() {
     return pathMatch ? pathMatch[1] : null;
   };
 
+  const normalizeYouTubeInputUrl = (raw: string): URL | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const candidate = /^@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(trimmed)
+      ? `https://www.youtube.com/${trimmed}`
+      : trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : `https://${trimmed}`;
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'youtube.com' && !host.endsWith('.youtube.com') && host !== 'youtu.be') {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  const buildChannelFetchUrl = (parsedUrl: URL): { fetchUrl: string; preferredTab: string } => {
+    const out = new URL(parsedUrl.toString());
+    let cleanPath = out.pathname.replace(/\/+$/, '');
+    const tabMatch = cleanPath.match(/\/(videos|shorts|streams|live|playlists|releases)$/i);
+    if (tabMatch) {
+      const tab = tabMatch[1].toLowerCase();
+      return { fetchUrl: out.toString(), preferredTab: tab === 'live' ? 'streams' : tab };
+    }
+    cleanPath = cleanPath.replace(/\/(featured|community|about|store|channels|podcasts)$/i, '');
+    out.pathname = `${cleanPath}/videos`;
+    return { fetchUrl: out.toString(), preferredTab: 'videos' };
+  };
+
+  const extractChannelViaYtDlp = async (
+    targetUrl: string,
+    rawProxy?: string,
+    maxVideos = 1500
+  ): Promise<ExtractedVideoEntry[]> => {
+    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
+    if (!binary) return [];
+    const args = [
+      targetUrl,
+      '--dump-single-json',
+      '--flat-playlist',
+      '--no-warnings',
+      '--quiet',
+      '--no-cache-dir',
+      '--socket-timeout', '10',
+      '--playlist-end', String(maxVideos),
+    ];
+    if (rawProxy) args.push('--proxy', normalizeProxyUrl(rawProxy));
+
+    try {
+      const data: any = await new Promise((resolve, reject) => {
+        const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let errOut = '';
+        const timer = setTimeout(() => {
+          try { proc.kill(); } catch {}
+          reject(new Error('Channel extraction timed out.'));
+        }, 25000);
+        proc.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
+        proc.stderr?.on('data', (c: Buffer) => { errOut += c.toString(); });
+        proc.on('error', (e) => { clearTimeout(timer); reject(e); });
+        proc.on('close', () => {
+          clearTimeout(timer);
+          try {
+            resolve(JSON.parse(out));
+          } catch {
+            reject(new Error(errOut.trim().split('\n')[0] || 'Could not parse channel JSON.'));
+          }
+        });
+      });
+
+      const entries = Array.isArray(data?.entries) ? data.entries : [];
+      const result: ExtractedVideoEntry[] = [];
+      const seen = new Set<string>();
+      for (const e of entries) {
+        const id = typeof e?.id === 'string' && /^[0-9A-Za-z_-]{11}$/.test(e.id) ? e.id : '';
+        const title = typeof e?.title === 'string' ? e.title.trim() : '';
+        if (!id || seen.has(id) || !title || title === '[Deleted video]' || title === '[Private video]') continue;
+        seen.add(id);
+        const uploadDate = typeof e?.upload_date === 'string' && /^\d{8}$/.test(e.upload_date)
+          ? `${e.upload_date.slice(0, 4)}-${e.upload_date.slice(4, 6)}-${e.upload_date.slice(6, 8)}`
+          : undefined;
+        result.push({
+          id,
+          title,
+          url: targetUrl.includes('/shorts') ? `https://youtube.com/shorts/${id}` : `https://youtube.com/watch?v=${id}`,
+          publishedText: uploadDate,
+          publishedTs: uploadDate ? Date.parse(uploadDate) : undefined,
+        });
+      }
+      return result;
+    } catch {
+      return [];
+    }
+  };
+
   app.get("/api/channel-videos", async (req, res) => {
     try {
       const url = req.query.url;
@@ -1415,51 +1757,64 @@ async function startServer() {
         return res.status(400).json({ error: "Missing or invalid URL" });
       }
 
-      // Validate YouTube channel URL to prevent SSRF
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(url.startsWith('http') ? url : `https://${url}`);
-        const host = parsedUrl.hostname.toLowerCase();
-        if (host !== 'youtube.com' && !host.endsWith('.youtube.com')) {
-          return res.status(400).json({ error: "Please enter a valid YouTube channel URL" });
-        }
-      } catch {
-        return res.status(400).json({ error: "Invalid channel URL format" });
+      const parsedUrl = normalizeYouTubeInputUrl(url);
+      if (!parsedUrl) {
+        return res.status(400).json({ error: "Please enter a valid YouTube link (channel, @handle, playlist, or video)" });
       }
-
-      // Format URL to ensure it points to the videos tab
-      let cleanPath = parsedUrl.pathname.replace(/\/+$/, '');
-      if (!cleanPath.endsWith('/videos')) {
-        cleanPath = `${cleanPath}/videos`;
-      }
-      parsedUrl.pathname = cleanPath;
-      const fetchUrl = parsedUrl.toString();
 
       const rawProxy = proxyHeader && typeof proxyHeader === 'string' ? proxyHeader.trim() : undefined;
-      const response = await fetchYouTubeHtml(fetchUrl, rawProxy, () => {
-        res.setHeader("X-Proxy-Failed", "true");
-      });
+      const onProxyFailed = () => { res.setHeader("X-Proxy-Failed", "true"); };
+      const listId = parsedUrl.searchParams.get('list');
+      const videoId = extractVideoIdFromUrl(parsedUrl);
 
-      if (!response.ok) {
-        return res.status(404).json({ error: "Channel not found or failed to fetch" });
+      // 1. Any YouTube playlist (playlist?list=..., music.youtube.com/playlist?list=..., watch?v=...&list=..., youtu.be/...?list=...)
+      if (listId) {
+        const { videos, playlistTitle } = await extractPlaylistVideos(listId, rawProxy, onProxyFailed);
+        if (videos.length > 0) {
+          return res.json({ videos, playlistTitle, sourceType: 'playlist' });
+        }
+        if (!videoId) {
+          return res.status(404).json({ error: "No videos found in this playlist (it may be private, empty, or unavailable)." });
+        }
       }
 
-      const html = await response.text();
-      const { parsed, videos } = await extractChannelFromHtml(html, {
-        rawProxy,
-        onProxyFailed: () => {
-          res.setHeader("X-Proxy-Failed", "true");
-        },
-      });
-
-      if (!parsed && videos.length === 0) {
-        return res.status(500).json({ error: "Could not parse channel data" });
+      // 2. Single YouTube video (watch?v=..., youtu.be/..., /shorts/..., /live/..., /embed/...)
+      if (videoId) {
+        const video = await extractSingleVideoTitle(videoId, rawProxy);
+        return res.json({ videos: [video], sourceType: 'video' });
       }
 
-      res.json({ videos });
+      // 3. Any YouTube channel URL (@handle, /channel/UC..., /c/..., /user/..., /shorts, /streams, /videos, /playlists)
+      const { fetchUrl, preferredTab } = buildChannelFetchUrl(parsedUrl);
+      let videos: ExtractedVideoEntry[] = [];
+      let parsed: any = null;
+
+      try {
+        const response = await fetchYouTubeHtml(fetchUrl, rawProxy, onProxyFailed);
+        if (response.ok) {
+          const html = await response.text();
+          const resData = await extractChannelFromHtml(html, {
+            rawProxy,
+            preferredTab,
+            onProxyFailed,
+          });
+          parsed = resData.parsed;
+          videos = resData.videos;
+        }
+      } catch {}
+
+      if (videos.length === 0) {
+        videos = await extractChannelViaYtDlp(fetchUrl, rawProxy);
+      }
+
+      if (videos.length === 0) {
+        return res.status(parsed ? 404 : 500).json({ error: "No videos found for this YouTube link." });
+      }
+
+      res.json({ videos, sourceType: 'channel' });
     } catch (error) {
-      console.error("Channel extract error:", error);
-      res.status(500).json({ error: "Failed to extract channel videos" });
+      console.error("Channel/playlist extract error:", error);
+      res.status(500).json({ error: "Failed to extract videos" });
     }
   });
 
@@ -1600,13 +1955,16 @@ async function startServer() {
         items.push({ ...v, source, sourceType, sourceOrder: items.length });
       };
 
+      const isBareHandle = (s: string): boolean => /^@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(s);
+
       const looksLikeUrl = (s: string): boolean => {
         if (/^https?:\/\//i.test(s)) return true;
-        return /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(s) || /^(?:www\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com)/i.test(s);
+        if (isBareHandle(s)) return true;
+        return /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(s) || /^(?:www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com)/i.test(s);
       };
 
       const processOne = async (input: string) => {
-        // Plain song title / search query (not a URL)
+        // Plain song title / search query (not a URL or @handle)
         if (!looksLikeUrl(input)) {
           const cleanQuery = input.slice(0, 180);
           pushItem(
@@ -1617,7 +1975,8 @@ async function startServer() {
           return;
         }
 
-        const parsedUrl = isSafePublicUrl(input);
+        const normalizedInput = isBareHandle(input) ? `https://www.youtube.com/${input}` : input;
+        const parsedUrl = isSafePublicUrl(normalizedInput);
         if (!parsedUrl) {
           errors.push({ url: input, error: "Invalid or unsupported URL" });
           return;
@@ -1751,28 +2110,28 @@ async function startServer() {
               return;
             }
 
-            const channelUrl = new URL(parsedUrl.toString());
-            let cleanPath = channelUrl.pathname.replace(/\/+$/, '');
-            if (!cleanPath.endsWith('/videos')) {
-              cleanPath = `${cleanPath}/videos`;
-            }
-            channelUrl.pathname = cleanPath;
-
-            const response = await fetchYouTubeHtml(channelUrl.toString(), rawProxy, () => {
-              proxyFailed = true;
-            });
-            if (!response.ok) {
-              errors.push({ url: input, error: "Channel not found or unavailable." });
-              return;
-            }
-            const html = await response.text();
-            const { videos } = await extractChannelFromHtml(html, {
-              rawProxy,
-              maxVideos: 1500,
-              onProxyFailed: () => {
+            const { fetchUrl, preferredTab } = buildChannelFetchUrl(parsedUrl);
+            let videos: ExtractedVideoEntry[] = [];
+            try {
+              const response = await fetchYouTubeHtml(fetchUrl, rawProxy, () => {
                 proxyFailed = true;
-              },
-            });
+              });
+              if (response.ok) {
+                const html = await response.text();
+                const resData = await extractChannelFromHtml(html, {
+                  rawProxy,
+                  maxVideos: 1500,
+                  preferredTab,
+                  onProxyFailed: () => {
+                    proxyFailed = true;
+                  },
+                });
+                videos = resData.videos;
+              }
+            } catch {}
+            if (videos.length === 0) {
+              videos = await extractChannelViaYtDlp(fetchUrl, rawProxy, 1500);
+            }
             if (videos.length === 0) {
               errors.push({ url: input, error: "No videos found on this channel." });
               return;
@@ -1968,20 +2327,7 @@ async function startServer() {
     });
   });
 
-  const resolveFfmpegBinary = (): string | null => {
-    const common = ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'];
-    for (const p of common) {
-      if (fs.existsSync(p)) return p;
-    }
-    const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-    const pathEnv = process.env.PATH || '';
-    for (const dir of pathEnv.split(path.delimiter)) {
-      if (!dir) continue;
-      const candidate = path.join(dir, exeName);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-    return null;
-  };
+
 
   const cleanAudioSearchQueries = (raw: string): string[] => {
     const base = (raw || '').trim().slice(0, 200);
@@ -2042,23 +2388,64 @@ async function startServer() {
         throw new Error(`Upstream returned non-audio content (${contentType})`);
       }
 
+      const alreadyMp3 =
+        contentType.includes('audio/mpeg') ||
+        contentType.includes('audio/mp3') ||
+        /\.mp3(?:$|\?)/i.test(targetUrl);
+      const ffmpegBin = alreadyMp3 ? null : resolveFfmpegBinary();
+
       let bytesWritten = 0;
       let aborted = false;
-      const onClose = () => { aborted = true; };
+      let ffProc: ReturnType<typeof spawn> | null = null;
+      let ffDone: Promise<void> | null = null;
+      const onClose = () => {
+        aborted = true;
+        try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
+      };
       res.once('close', onClose);
+
+      const writeOut = (buf: Buffer) => {
+        if (aborted || res.destroyed || buf.length === 0) return;
+        if (bytesWritten === 0 && !res.headersSent) {
+          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('Content-Disposition', `attachment; filename="${safeMp3FileName(meta.fileName).replace(/"/g, '')}"`);
+          res.setHeader('X-Audio-Source', meta.source);
+          res.setHeader('X-Audio-Title', encodeHeaderValue(meta.title));
+        }
+        bytesWritten += buf.length;
+        res.write(buf);
+      };
+
+      if (ffmpegBin) {
+        ffProc = spawn(
+          ffmpegBin,
+          ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', 'pipe:1'],
+          { shell: false, stdio: ['pipe', 'pipe', 'pipe'] }
+        );
+        ffProc.stdin?.on('error', () => {});
+        ffProc.stdout?.on('data', writeOut);
+        ffDone = new Promise<void>((resolve, reject) => {
+          ffProc!.on('error', reject);
+          ffProc!.on('close', () => resolve());
+        });
+      }
+
       try {
         for await (const chunk of upstream.body as any) {
           if (aborted || res.destroyed) break;
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (buf.length === 0) continue;
-          if (bytesWritten === 0 && !res.headersSent) {
-            res.setHeader('Content-Type', 'audio/mpeg');
-            res.setHeader('Content-Disposition', `attachment; filename="${safeMp3FileName(meta.fileName).replace(/"/g, '')}"`);
-            res.setHeader('X-Audio-Source', meta.source);
-            res.setHeader('X-Audio-Title', encodeHeaderValue(meta.title));
+          if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed) {
+            ffProc.stdin.write(buf);
+          } else {
+            writeOut(buf);
           }
-          bytesWritten += buf.length;
-          res.write(buf);
+        }
+        if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed) {
+          ffProc.stdin.end();
+        }
+        if (ffDone) {
+          await ffDone;
         }
         if (bytesWritten === 0 && !aborted) {
           throw new Error('Upstream audio stream was empty.');
@@ -2066,6 +2453,7 @@ async function startServer() {
         if (!aborted && !res.writableEnded) res.end();
       } finally {
         res.off('close', onClose);
+        try { if (ffProc && !ffProc.killed) ffProc.kill(); } catch {}
       }
     } finally {
       clearTimeout(timer);
