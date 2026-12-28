@@ -3,9 +3,10 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import os from "os";
-import { spawn } from "child_process";
+import { spawn, execFileSync } from "child_process";
 import { createServer as createViteServer } from "vite";
 import { Readable } from "stream";
+import { pipeline } from "stream/promises";
 
 import yts from "yt-search";
 import Parser from "rss-parser";
@@ -80,23 +81,104 @@ function createAgent(proxyUrl: string) {
   return new HttpsProxyAgent(normalized);
 }
 
+function isUsableBinary(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() && stat.size > 100_000;
+  } catch {
+    return false;
+  }
+}
+
 function resolveYtDlpBinary(): string | null {
+  const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+
+  const localBinPath = path.join(process.cwd(), 'bin', exeName);
+  if (isUsableBinary(localBinPath)) {
+    return localBinPath;
+  }
+
   const bundledPath = (ytDl as any)?.constants?.YOUTUBE_DL_PATH;
-  if (bundledPath && fs.existsSync(bundledPath)) {
+  if (bundledPath && isUsableBinary(bundledPath)) {
     return bundledPath;
   }
 
-  const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   const pathEnv = process.env.PATH || '';
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
     const candidate = path.join(dir, exeName);
-    if (fs.existsSync(candidate)) {
+    if (isUsableBinary(candidate)) {
       return candidate;
     }
   }
 
   return null;
+}
+
+let ytDlpInstallPromise: Promise<string | null> | null = null;
+
+function pickYtDlpDownloadUrl(): string {
+  if (process.platform === 'win32') {
+    return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
+  }
+  if (process.platform === 'darwin') {
+    return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos';
+  }
+  try {
+    execFileSync('python3', ['--version'], { stdio: 'ignore', timeout: 3000 });
+    return 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+  } catch {
+    return process.arch === 'arm64'
+      ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64'
+      : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
+  }
+}
+
+async function ensureYtDlpBinary(): Promise<string | null> {
+  const existing = resolveYtDlpBinary();
+  if (existing) return existing;
+
+  if (ytDlpInstallPromise) return ytDlpInstallPromise;
+
+  ytDlpInstallPromise = (async () => {
+    const exeName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+    const binDir = path.join(process.cwd(), 'bin');
+    const targetPath = path.join(binDir, exeName);
+    const tmpPath = `${targetPath}.tmp-${process.pid}`;
+    const downloadUrl = pickYtDlpDownloadUrl();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+
+    try {
+      console.log(`[yt-dlp] Installing from ${downloadUrl} -> ${targetPath}`);
+      fs.mkdirSync(binDir, { recursive: true });
+      const res = await nodeFetch(downloadUrl, {
+        redirect: 'follow',
+        signal: controller.signal,
+      } as any);
+      if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+      await pipeline(res.body as unknown as NodeJS.ReadableStream, fs.createWriteStream(tmpPath));
+      fs.renameSync(tmpPath, targetPath);
+      if (process.platform !== 'win32') {
+        fs.chmodSync(targetPath, 0o755);
+      }
+      console.log(`[yt-dlp] Installed successfully at ${targetPath}`);
+      return targetPath;
+    } catch (err: any) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+      console.warn(`[yt-dlp] Auto-install failed: ${err?.message || err}`);
+      return null;
+    } finally {
+      clearTimeout(timer);
+      ytDlpInstallPromise = null;
+    }
+  })();
+
+  return ytDlpInstallPromise;
 }
 
 function isProxyConnectionError(raw: string): boolean {
@@ -428,7 +510,7 @@ async function tryYtDlp(
   res: express.Response,
   opts: { proxy?: string; cookie?: string; userAgent: string }
 ): Promise<void> {
-  const binary = resolveYtDlpBinary();
+  const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
   if (!binary) {
     throw new Error("yt-dlp binary not found (ENOENT)");
   }
@@ -1405,7 +1487,7 @@ async function startServer() {
     targetUrl: string,
     rawProxy?: string
   ): Promise<Array<{ id: string; title: string; url: string }>> => {
-    const binary = resolveYtDlpBinary();
+    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
     if (!binary) {
       throw new Error('Media extractor binary (yt-dlp) is missing on the server.');
     }
@@ -2092,7 +2174,7 @@ async function startServer() {
   };
 
   const searchSoundCloudTracks = async (query: string, limit = 5): Promise<AudioSearchHit[]> => {
-    const binary = resolveYtDlpBinary();
+    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
     if (!binary) return [];
     const args = [
       `scsearch${limit}:${query}`,
@@ -2145,7 +2227,7 @@ async function startServer() {
     res: express.Response,
     meta: { title: string; fileName: string; proxy?: string; userAgent?: string; sourceLabel?: string }
   ): Promise<void> => {
-    const binary = resolveYtDlpBinary();
+    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
     if (!binary) {
       throw new Error('yt-dlp binary is not available on the server.');
     }
@@ -2561,6 +2643,7 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    void ensureYtDlpBinary();
   });
 }
 
