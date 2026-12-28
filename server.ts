@@ -2260,6 +2260,7 @@ async function startServer() {
       cookie?: string;
       userAgent?: string;
       useAlt?: boolean;
+      title?: string;
     }
   ) => {
     try {
@@ -2342,28 +2343,53 @@ async function startServer() {
       // across SoundCloud (yt-dlp + ffmpeg), Audius, and Internet Archive so users still get a real MP3.
       if (videoId && !res.headersSent && !res.destroyed) {
         try {
-          const singleMeta = await extractSingleVideoTitle(videoId, finalUsedProxy ? opts.proxy : undefined);
-          const ytTitle = (singleMeta?.title || '').trim();
+          const passedTitle = typeof params.title === 'string' ? params.title.trim() : '';
+          const ytTitle = passedTitle && !/^YouTube Video /i.test(passedTitle)
+            ? passedTitle
+            : ((await extractSingleVideoTitle(videoId, finalUsedProxy ? opts.proxy : undefined))?.title || '').trim();
+
+          const STOP_WORDS = new Set([
+            'official', 'video', 'audio', 'lyrics', 'lyric', 'hd', '4k', 'mv', 'music',
+            'remaster', 'remastered', 'cover', 'by', 'ft', 'feat', 'the', 'and', 'yt',
+            'originally', 'groupe', 'full', 'live', 'version', 'visualizer', 'shorts',
+          ]);
           const tokenize = (s: string) =>
             s
               .toLowerCase()
+              .replace(/#\S+/g, ' ')
               .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
               .split(/\s+/)
-              .filter((w) => w.length >= 2 && !['official', 'video', 'audio', 'lyrics', 'lyric', 'hd', '4k', 'mv', 'music', 'remaster', 'remastered', 'cover', 'by', 'ft', 'feat', 'the', 'and'].includes(w));
+              .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
 
-          const targetTokens = new Set(tokenize(ytTitle));
+          const fullTokens = new Set(tokenize(ytTitle));
+          const coreSegment = ytTitle
+            .replace(/#\S+/g, ' ')
+            .replace(/\([^)]*\)/g, ' ')
+            .replace(/\[[^\]]*\]/g, ' ')
+            .split(/[|–—]|\s+-\s+/)[0]?.trim() || '';
+          const coreTokens = new Set(tokenize(coreSegment));
+
           const isStrongMatch = (candidateTitle: string, candidateArtist = '') => {
-            if (targetTokens.size === 0) return false;
             const candTokens = new Set(tokenize(`${candidateTitle} ${candidateArtist}`));
-            let shared = 0;
-            for (const tok of targetTokens) {
-              if (candTokens.has(tok)) shared++;
+            if (candTokens.size === 0) return false;
+            if (fullTokens.size > 0) {
+              let sharedFull = 0;
+              for (const tok of fullTokens) if (candTokens.has(tok)) sharedFull++;
+              if ((sharedFull >= 2 && sharedFull / fullTokens.size >= 0.5) || (fullTokens.size === 1 && sharedFull === 1)) {
+                return true;
+              }
             }
-            const ratio = shared / targetTokens.size;
-            return (shared >= 2 && ratio >= 0.55) || (targetTokens.size === 1 && shared === 1);
+            if (coreTokens.size >= 2) {
+              let sharedCore = 0;
+              for (const tok of coreTokens) if (candTokens.has(tok)) sharedCore++;
+              if (sharedCore === coreTokens.size || (sharedCore >= 2 && sharedCore / coreTokens.size >= 0.75)) {
+                return true;
+              }
+            }
+            return false;
           };
 
-          if (ytTitle && targetTokens.size > 0) {
+          if (ytTitle && (fullTokens.size > 0 || coreTokens.size > 0)) {
             const queries = cleanAudioSearchQueries(ytTitle);
             for (const q of queries) {
               if (res.headersSent || res.destroyed) return;
@@ -2436,6 +2462,7 @@ async function startServer() {
       cookie: typeof body.cookie === 'string' ? body.cookie : undefined,
       userAgent: typeof body.userAgent === 'string' ? body.userAgent : undefined,
       useAlt: body.useAlternativeMethod === true,
+      title: typeof body.title === 'string' ? body.title : undefined,
     });
   });
 
@@ -2446,20 +2473,21 @@ async function startServer() {
     if (!base) return [];
     const stripped = base
       .replace(/#\S+/g, ' ')
-      .replace(/\([^)]*(?:official|video|audio|lyrics|lyric|mv|hd|4k|cover|visualizer|remastered)[^)]*\)/gi, ' ')
-      .replace(/\[[^\]]*(?:official|video|audio|lyrics|lyric|mv|hd|4k|cover|visualizer|remastered)[^\]]*\]/gi, ' ')
+      .replace(/\([^)]*(?:official|video|audio|lyrics|lyric|mv|hd|4k|cover|visualizer|remastered|originally)[^)]*\)/gi, ' ')
+      .replace(/\[[^\]]*(?:official|video|audio|lyrics|lyric|mv|hd|4k|cover|visualizer|remastered|originally)[^\]]*\]/gi, ' ')
       .replace(/\.mp3$/i, '')
       .replace(/\s+/g, ' ')
       .trim();
 
-    const firstSegment = stripped.split(/[|–—]/)[0]?.trim() || '';
+    const pipeSegment = stripped.split(/[|–—]/)[0]?.trim() || '';
+    const dashSegment = pipeSegment.split(/\s+-\s+/)[0]?.trim() || '';
     const queries: string[] = [];
-    for (const q of [stripped, firstSegment, base]) {
+    for (const q of [dashSegment, pipeSegment, stripped, base]) {
       if (q && q.length >= 2 && !queries.includes(q)) {
         queries.push(q);
       }
     }
-    return queries.slice(0, 2);
+    return queries.slice(0, 3);
   };
 
   const safeMp3FileName = (raw: string): string => {

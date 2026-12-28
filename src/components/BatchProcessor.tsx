@@ -158,6 +158,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               cookie: ytCookies || undefined,
               userAgent: attemptUA || undefined,
               useAlternativeMethod: useAlt,
+              title: metadata.title || undefined,
             }),
           });
           if (res.headers.get("x-proxy-failed") === "true" && attemptProxy) {
@@ -219,14 +220,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
            return false;
         }
         
-        for (let p = 30; p < 90; p += Math.random() * 15) {
-          await new Promise(r => setTimeout(r, 200 + Math.random() * 400));
-          updateItem({ progress: Math.min(p, 90) });
-        }
-
-        // 3. Simulate Tagging
         updateItem({ status: "tagging", progress: 95 });
-        await new Promise(r => setTimeout(r, 600));
 
         // 4. Complete and add to zip
         if (!audioBuffer || audioBuffer.byteLength < 5000) {
