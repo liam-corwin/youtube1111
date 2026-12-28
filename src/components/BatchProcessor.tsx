@@ -52,7 +52,14 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
     setError(null);
 
     // Expand any YouTube playlist or channel URLs into individual video URLs first
-    let resolvedUrls: string[] = [];
+    const resolvedEntries: Array<{ url: string; title?: string }> = [];
+    const seenResolved = new Set<string>();
+    const addEntry = (url: string, title?: string) => {
+      if (!url || seenResolved.has(url)) return;
+      seenResolved.add(url);
+      resolvedEntries.push({ url, title });
+    };
+
     const hasCollection = validUrls.some(isYouTubeCollectionUrl);
     if (hasCollection) {
       const expandToast = toast.loading("Expanding YouTube links...");
@@ -72,43 +79,54 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
             const data = await res.json().catch(() => ({}));
             if (res.ok && Array.isArray(data.videos) && data.videos.length > 0) {
               for (const v of data.videos) {
-                if (typeof v?.url === "string" && v.url) resolvedUrls.push(v.url);
+                if (typeof v?.url === "string" && v.url) {
+                  addEntry(v.url, typeof v?.title === "string" ? v.title : undefined);
+                }
               }
             } else if (extractYouTubeVideoId(u)) {
-              resolvedUrls.push(u);
+              addEntry(u);
             }
           } catch {
-            if (extractYouTubeVideoId(u)) resolvedUrls.push(u);
+            if (extractYouTubeVideoId(u)) addEntry(u);
           }
         } else {
-          resolvedUrls.push(u);
+          addEntry(u);
         }
       }
-      resolvedUrls = Array.from(new Set(resolvedUrls));
-      if (resolvedUrls.length === 0) {
+      if (resolvedEntries.length === 0) {
         toast.error("Could not extract any videos from the provided YouTube link(s).", { id: expandToast });
         setIsProcessing(false);
         return;
       }
-      if (resolvedUrls.length > 100) {
-        resolvedUrls = resolvedUrls.slice(0, 100);
+      if (resolvedEntries.length > 100) {
+        resolvedEntries.length = 100;
         toast.success("Links expanded — queued first 100 videos.", { id: expandToast });
       } else {
-        toast.success(`Expanded to ${resolvedUrls.length} videos`, { id: expandToast });
+        toast.success(`Expanded to ${resolvedEntries.length} videos`, { id: expandToast });
       }
     } else {
-      resolvedUrls = Array.from(new Set(validUrls));
+      for (const u of validUrls) addEntry(u);
     }
 
-    // Initialize queue
-    const initialQueue: QueueItem[] = resolvedUrls.map((url, i) => ({
-      id: `task-${Date.now()}-${i}`,
-      originalUrl: url,
-      videoId: extractYouTubeVideoId(url),
-      status: "idle",
-      progress: 0,
-    }));
-    
+    // Initialize queue with pre-seeded titles when available
+    const initialQueue: QueueItem[] = resolvedEntries.map((entry, i) => {
+      const videoId = extractYouTubeVideoId(entry.url);
+      return {
+        id: `task-${Date.now()}-${i}`,
+        originalUrl: entry.url,
+        videoId,
+        status: "idle",
+        progress: 0,
+        metadata: entry.title
+          ? {
+              title: entry.title,
+              author: "",
+              thumbnail: videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : "",
+            }
+          : undefined,
+      };
+    });
+
     setQueue(initialQueue);
 
     const zip = new JSZip();
@@ -137,26 +155,27 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
           headers['x-youtube-proxy'] = ytProxy;
         }
 
-        // 1. Fetch Metadata
-        updateItem({ status: "fetching_metadata", progress: 10 });
+        // 1. Fetch Metadata (reuse pre-seeded title when available)
+        updateItem({ status: "fetching_metadata", progress: 15 });
         let metadata: any = {};
         try {
           const res = await fetch(`/api/metadata?url=${encodeURIComponent(item.originalUrl)}`, { headers });
           if (res.ok) {
             metadata = await res.json();
           }
-        } catch (err) {
-          // Ignore fetch errors for fake URLs to keep console clean
+        } catch {
+          // Best-effort metadata fetch
         }
-        
+
+        const resolvedTitle = metadata.title || item.metadata?.title || `YouTube Video ${item.videoId || "Unknown"}`;
         updateItem({
-          progress: 30,
+          progress: 35,
           status: "converting",
           metadata: {
-            title: metadata.title || `YouTube Video ${item.videoId || 'Unknown'}`,
-            author: metadata.author_name || "Unknown Channel",
-            thumbnail: metadata.thumbnail_url || (item.videoId ? `https://img.youtube.com/vi/${item.videoId}/hqdefault.jpg` : ""),
-          }
+            title: resolvedTitle,
+            author: metadata.author_name || item.metadata?.author || "Unknown Channel",
+            thumbnail: metadata.thumbnail_url || item.metadata?.thumbnail || (item.videoId ? `https://img.youtube.com/vi/${item.videoId}/hqdefault.jpg` : ""),
+          },
         });
 
         // 2. Download & convert audio to MP3 at selected bitrate
@@ -352,6 +371,8 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
 
   const completedCount = queue.filter(q => q.status === "completed").length;
   const errorCount = queue.filter(q => q.status === "error").length;
+  const activeItems = queue.filter(q => ["fetching_metadata", "converting", "tagging"].includes(q.status));
+  const waitingCount = queue.filter(q => q.status === "idle").length;
 
   return (
     <div className="flex flex-col lg:flex-row w-full gap-6">
@@ -421,7 +442,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
         >
           {isProcessing ? (
             <span className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-indigo-600 animate-ping" />
+              <span className="w-2 h-2 rounded-full bg-white animate-ping" />
               Processing...
             </span>
           ) : (
@@ -447,14 +468,50 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
           </div>
         ) : (
           <div className="bg-white border border-slate-200 shadow-sm rounded-2xl flex flex-col overflow-hidden p-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 sm:gap-0 mb-6">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 sm:gap-0 mb-5">
               <h2 className="font-semibold text-slate-800">Active Workbench</h2>
               <div className="flex flex-wrap gap-2">
-                <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase border border-amber-100">{queue.length - completedCount - errorCount} Processing</span>
-                <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase border border-emerald-100">{completedCount} Complete</span>
-                {errorCount > 0 && <span className="px-3 py-1 rounded-full bg-red-50 text-red-700 text-[10px] font-bold uppercase border border-red-100">{errorCount} Errors</span>}
+                {activeItems.length > 0 && (
+                  <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase border border-indigo-100">
+                    {activeItems.length} Active
+                  </span>
+                )}
+                {waitingCount > 0 && (
+                  <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold uppercase border border-amber-100">
+                    {waitingCount} Queued
+                  </span>
+                )}
+                <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold uppercase border border-emerald-100">
+                  {completedCount} Complete
+                </span>
+                {errorCount > 0 && (
+                  <span className="px-3 py-1 rounded-full bg-red-50 text-red-700 text-[10px] font-bold uppercase border border-red-100">
+                    {errorCount} Errors
+                  </span>
+                )}
               </div>
             </div>
+
+            {isProcessing && queue.length > 0 && (
+              <div className="mb-5 p-4 bg-indigo-50/70 border border-indigo-100 rounded-xl flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-indigo-900">
+                  <span>
+                    Processed {completedCount + errorCount} of {queue.length} videos ({Math.round(((completedCount + errorCount) / queue.length) * 100)}%)
+                  </span>
+                  {activeItems.length > 0 && (
+                    <span className="text-indigo-700 truncate max-w-full sm:max-w-md">
+                      Working on: {activeItems.map((a) => a.metadata?.title || a.videoId || a.originalUrl).join(" · ")}
+                    </span>
+                  )}
+                </div>
+                <div className="w-full bg-white rounded-full h-2.5 overflow-hidden border border-indigo-100">
+                  <div
+                    className="bg-indigo-600 h-full transition-all duration-300 ease-out"
+                    style={{ width: `${((completedCount + errorCount) / queue.length) * 100}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             {errorCount > 0 && (
               <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start gap-4 shadow-sm animate-in fade-in slide-in-from-top-2 duration-300">
@@ -490,38 +547,24 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               </div>
             )}
 
-            {isProcessing ? (
-              <div className="p-8 flex flex-col items-center justify-center gap-4">
-                <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
-                  <div 
-                    className="bg-indigo-600 h-full transition-all duration-300 ease-out shadow-[0_0_8px_rgba(79,70,229,0.4)]"
-                    style={{ width: `${((completedCount + errorCount) / queue.length) * 100}%` }}
-                  />
-                </div>
-                <p className="text-sm text-slate-600 font-medium">
-                  Processing {completedCount + errorCount} of {queue.length} videos...
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto w-full">
-                <table className="w-full text-left border-collapse min-w-[500px]">
-                  <thead className="bg-slate-50 border-b border-slate-100">
-                    <tr className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
-                      <th className="px-6 py-3">Video / Asset Title</th>
-                      <th className="px-6 py-3">Status</th>
-                      <th className="px-6 py-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-sm divide-y divide-slate-100">
-                    <AnimatePresence>
-                      {queue.map((item) => (
-                        <QueueItemCard key={item.id} item={item} />
-                      ))}
-                    </AnimatePresence>
-                  </tbody>
-                </table>
-              </div>
-            )}
+            <div className="overflow-x-auto overflow-y-auto max-h-[480px] w-full border border-slate-100 rounded-xl">
+              <table className="w-full text-left border-collapse min-w-[500px]">
+                <thead className="bg-slate-50 border-b border-slate-100 sticky top-0 z-10">
+                  <tr className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    <th className="px-4 sm:px-6 py-3">Video / Asset Title</th>
+                    <th className="px-4 sm:px-6 py-3">Status</th>
+                    <th className="px-4 sm:px-6 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="text-sm divide-y divide-slate-100">
+                  <AnimatePresence>
+                    {queue.map((item, idx) => (
+                      <QueueItemCard key={item.id} item={item} index={idx} />
+                    ))}
+                  </AnimatePresence>
+                </tbody>
+              </table>
+            </div>
 
             {/* Summary Bar */}
             {isDone && zipBlob && (
