@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Plus, 
   Trash2, 
@@ -7,17 +7,15 @@ import {
   XCircle, 
   Shield, 
   Globe, 
-  AlertCircle,
   Copy,
   Upload,
   X,
   Play,
-  Settings2,
-  Download,
-  FileText
+  Download
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Proxy } from '../types';
+import { generateStableId, normalizeAndValidateProxyUrl, safeCopyToClipboard, triggerBlobDownload } from '../lib/utils';
 
 interface ProxySettingsProps {
   proxies: Proxy[];
@@ -33,20 +31,46 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
   const [autoDeleteFailed, setAutoDeleteFailed] = useState(false);
 
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
 
   const [testingProgress, setTestingProgress] = useState({ current: 0, total: 0, working: 0, failed: 0 });
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isBulkModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsBulkModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isBulkModalOpen]);
 
   const addProxy = () => {
-    const trimmed = newProxy.trim();
-    if (!trimmed) return;
-    if (proxies.find(p => p.url === trimmed)) {
+    const normalized = normalizeAndValidateProxyUrl(newProxy);
+    if (!normalized) {
+      toast.error("Enter a valid public proxy URL with port (e.g. socks5://1.2.3.4:1080)");
+      return;
+    }
+    if (proxies.find(p => p.url === normalized)) {
       toast.error("Proxy already exists");
       return;
     }
     
     const proxy: Proxy = {
-      id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-      url: trimmed,
+      id: generateStableId("proxy"),
+      url: normalized,
       enabled: true
     };
     setProxies(current => [...current, proxy]);
@@ -55,26 +79,30 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
   };
 
   const handleBulkAdd = () => {
-    const lines = bulkText.split('\n')
-      .map(l => l.trim())
-      .filter(l => l && (l.includes(':') || l.startsWith('http') || l.startsWith('socks')));
+    const lines = bulkText.split('\n').map(l => l.trim()).filter(Boolean);
     if (lines.length === 0) {
-      toast.error("No valid proxies found. Format: protocol://host:port");
+      toast.error("Paste at least one proxy in protocol://host:port format");
       return;
     }
 
     const existingUrls = new Set(proxies.map(p => p.url));
     const newOnes: Proxy[] = [];
     let skipped = 0;
+    let invalid = 0;
 
-    lines.forEach(url => {
-      if (existingUrls.has(url)) {
+    lines.forEach(line => {
+      const normalized = normalizeAndValidateProxyUrl(line);
+      if (!normalized) {
+        invalid++;
+        return;
+      }
+      if (existingUrls.has(normalized)) {
         skipped++;
       } else {
-        existingUrls.add(url);
+        existingUrls.add(normalized);
         newOnes.push({
-          id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-          url,
+          id: generateStableId("proxy"),
+          url: normalized,
           enabled: true
         });
       }
@@ -82,13 +110,17 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
 
     if (newOnes.length > 0) {
       setProxies(current => [...current, ...newOnes]);
-      toast.success(`Added ${newOnes.length} proxies${skipped > 0 ? ` (${skipped} skipped duplicates)` : ''}`);
+      const notes: string[] = [];
+      if (skipped > 0) notes.push(`${skipped} duplicate${skipped === 1 ? '' : 's'}`);
+      if (invalid > 0) notes.push(`${invalid} invalid`);
+      toast.success(`Added ${newOnes.length} proxies${notes.length > 0 ? ` (${notes.join(', ')} skipped)` : ''}`);
+      setBulkText("");
+      setIsBulkModalOpen(false);
+    } else if (invalid > 0 && skipped === 0) {
+      toast.error("No valid public proxies found. Format: protocol://host:port");
     } else {
-      toast.error("All proxies already exist");
+      toast.error("All valid proxies already exist");
     }
-    
-    setBulkText("");
-    setIsBulkModalOpen(false);
   };
 
   const testProxy = async (proxy: Proxy, silent = false, fast = false): Promise<boolean> => {
@@ -141,9 +173,10 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
     const concurrency = Math.min(10, snapshot.length);
 
     const runWorker = async () => {
-      while (cursor < snapshot.length) {
+      while (isMountedRef.current && cursor < snapshot.length) {
         const p = snapshot[cursor++];
         const success = await testProxy(p, true, true);
+        if (!isMountedRef.current) return;
         outcomes.push({ id: p.id, success });
         if (success) workingCount++;
         else failedCount++;
@@ -157,6 +190,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
     };
 
     await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+    if (!isMountedRef.current) return;
 
     if (autoDeleteFailed && failedCount > 0) {
       const failedIds = new Set(outcomes.filter(o => !o.success).map(o => o.id));
@@ -169,14 +203,18 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
     setIsBulkTesting(false);
   };
 
-  const copyWorkingProxies = () => {
+  const copyWorkingProxies = async () => {
     const working = proxies.filter(p => p.status === 'working').map(p => p.url).join('\n');
     if (!working) {
       toast.error("No working proxies to copy");
       return;
     }
-    navigator.clipboard.writeText(working);
-    toast.success("Working proxies copied to clipboard");
+    const ok = await safeCopyToClipboard(working);
+    if (ok) {
+      toast.success("Working proxies copied to clipboard");
+    } else {
+      toast.error("Clipboard copy is blocked by this browser context.");
+    }
   };
 
   const downloadWorkingProxies = () => {
@@ -186,14 +224,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
       return;
     }
     const blob = new Blob([working], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `working_proxies_${new Date().toISOString().split('T')[0]}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `working_proxies_${new Date().toISOString().split('T')[0]}.txt`);
     toast.success("Proxy list downloaded");
   };
 
@@ -214,8 +245,15 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
     if (proxies.length === 0) return;
     if (!confirmDeleteAll) {
       setConfirmDeleteAll(true);
-      setTimeout(() => setConfirmDeleteAll(false), 3000);
+      if (confirmTimerRef.current !== null) {
+        window.clearTimeout(confirmTimerRef.current);
+      }
+      confirmTimerRef.current = window.setTimeout(() => setConfirmDeleteAll(false), 3000);
       return;
+    }
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
     }
     setProxies([]);
     setConfirmDeleteAll(false);
@@ -223,6 +261,9 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
   };
 
   const hasWorking = proxies.some(p => p.status === 'working');
+  const progressPercent = testingProgress.total > 0
+    ? Math.min(100, Math.round((testingProgress.current / testingProgress.total) * 100))
+    : 0;
 
   return (
     <div className="space-y-6 pt-6 border-t border-zinc-200 dark:border-zinc-800">
@@ -236,7 +277,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
             <p className="text-xs text-zinc-500 dark:text-zinc-400">Add SOCKS4/5 or HTTP proxies for downloads</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isBulkTesting && (
             <div className="flex flex-col items-end gap-1 mr-3">
               <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
@@ -247,7 +288,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
               <div className="w-32 h-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-[#E04F26] transition-all duration-300"
-                  style={{ width: `${(testingProgress.current / testingProgress.total) * 100}%` }}
+                  style={{ width: `${progressPercent}%` }}
                 />
               </div>
             </div>
@@ -256,6 +297,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
           {hasWorking && (
             <div className="flex items-center gap-1 mr-1 border-r border-zinc-200 dark:border-zinc-800 pr-2">
               <button
+                type="button"
                 onClick={copyWorkingProxies}
                 className="p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-[#E04F26] hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-colors"
                 title="Copy Working Proxies"
@@ -263,6 +305,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
                 <Copy className="w-3.5 h-3.5" />
               </button>
               <button
+                type="button"
                 onClick={downloadWorkingProxies}
                 className="p-1.5 text-zinc-500 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-colors"
                 title="Download Working Proxies (.txt)"
@@ -273,6 +316,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
           )}
 
           <button
+            type="button"
             onClick={() => setIsBulkModalOpen(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-semibold rounded-lg transition-colors"
           >
@@ -280,6 +324,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
             Bulk Add
           </button>
           <button
+            type="button"
             onClick={testAllProxies}
             disabled={isBulkTesting || proxies.length === 0}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-[#E04F26] hover:bg-[#C83F1A] disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors"
@@ -291,20 +336,28 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
       </div>
 
       <div className="flex flex-col gap-3">
-        <div className="flex gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1 min-w-0">
             <input
               type="text"
               placeholder="protocol://host:port (e.g. socks5://1.2.3.4:8080)"
               value={newProxy}
               onChange={(e) => setNewProxy(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addProxy();
+                }
+              }}
+              aria-label="New proxy URL"
               className="w-full pl-10 pr-4 py-2.5 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] outline-none text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
             />
             <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 dark:text-zinc-500" />
           </div>
           <button
+            type="button"
             onClick={addProxy}
-            className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 rounded-lg transition-colors flex items-center gap-2 text-xs font-semibold uppercase tracking-wider"
+            className="px-4 py-2.5 bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 rounded-lg transition-colors flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-wider shrink-0"
           >
             <Plus className="w-4 h-4" />
             Add
@@ -326,6 +379,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
           <div className="flex items-center gap-3">
             {proxies.some(p => p.status === 'failed') && (
               <button
+                type="button"
                 onClick={clearFailed}
                 disabled={isBulkTesting}
                 className="text-[11px] font-semibold uppercase tracking-wider text-red-500 hover:text-red-600 disabled:opacity-50 transition-colors"
@@ -335,6 +389,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
             )}
             {proxies.length > 0 && (
               <button
+                type="button"
                 onClick={deleteAll}
                 disabled={isBulkTesting}
                 className={`text-[11px] font-semibold uppercase tracking-wider disabled:opacity-50 transition-colors ${confirmDeleteAll ? 'text-red-600 dark:text-red-400' : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400'}`}
@@ -360,6 +415,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
                 type="checkbox"
                 checked={proxy.enabled}
                 onChange={() => toggleProxy(proxy.id)}
+                aria-label={`Enable proxy ${proxy.url}`}
                 className="w-4 h-4 rounded accent-[#E04F26]"
               />
               <span className={`flex-1 text-xs font-mono truncate ${!proxy.enabled ? 'text-zinc-400 dark:text-zinc-600 line-through' : 'text-zinc-800 dark:text-zinc-200'}`}>
@@ -369,14 +425,16 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
               {proxy.status === 'failed' && <XCircle className="w-4 h-4 text-red-500 shrink-0" />}
               <div className="flex items-center gap-1">
                 <button
+                  type="button"
                   onClick={() => testProxy(proxy)}
                   disabled={testingId === proxy.id || isBulkTesting}
                   className="p-1.5 text-zinc-400 hover:text-[#E04F26] hover:bg-zinc-200/70 dark:hover:bg-zinc-800 disabled:opacity-50 rounded-md transition-colors"
                   title="Test Connection"
                 >
-                  <RefreshCw className={`w-4 h-4 ${testingId === proxy.id && 'animate-spin'}`} />
+                  <RefreshCw className={`w-4 h-4 ${testingId === proxy.id ? 'animate-spin' : ''}`} />
                 </button>
                 <button
+                  type="button"
                   onClick={() => removeProxy(proxy.id)}
                   disabled={isBulkTesting}
                   className="p-1.5 text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 rounded-md transition-colors"
@@ -387,11 +445,11 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
               </div>
             </div>
 
-            {(proxy.country || proxy.speed) && proxy.status === 'working' && (
+            {(proxy.country || proxy.speed !== undefined) && proxy.status === 'working' && (
               <div className="mt-1.5 ml-7 flex items-center gap-2 text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
                 {proxy.country && <span className="uppercase">{proxy.country}</span>}
-                {proxy.country && proxy.speed && <span className="text-zinc-300 dark:text-zinc-700">·</span>}
-                {proxy.speed && (
+                {proxy.country && proxy.speed !== undefined && <span className="text-zinc-300 dark:text-zinc-700">·</span>}
+                {proxy.speed !== undefined && (
                   <span className={
                     proxy.speed < 500
                       ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
@@ -410,7 +468,12 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
 
       {/* Bulk Add Modal */}
       {isBulkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsBulkModalOpen(false);
+          }}
+        >
           <div className="bg-white dark:bg-[#151921] w-full max-w-xl rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -418,6 +481,7 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
                 <h3 className="font-display font-semibold text-zinc-900 dark:text-zinc-100">Bulk Import Proxies</h3>
               </div>
               <button
+                type="button"
                 onClick={() => setIsBulkModalOpen(false)}
                 className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
                 aria-label="Close bulk import modal"
@@ -442,12 +506,14 @@ export function ProxySettings({ proxies, setProxies }: ProxySettingsProps) {
 
               <div className="mt-5 flex items-center justify-end gap-3">
                 <button
+                  type="button"
                   onClick={() => setIsBulkModalOpen(false)}
                   className="px-4 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 uppercase tracking-wider"
                 >
                   Cancel
                 </button>
                 <button
+                  type="button"
                   onClick={handleBulkAdd}
                   className="px-6 py-2.5 bg-[#E04F26] hover:bg-[#C83F1A] text-white rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
                 >

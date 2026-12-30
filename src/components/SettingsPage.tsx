@@ -5,6 +5,7 @@ import { VerifySessionButton } from './VerifySessionButton';
 import { ProxySettings } from './ProxySettings';
 import { Proxy } from '../types';
 import { USER_AGENT_PRESETS, USER_AGENTS, ensureDefaultUserAgents } from '../lib/userAgents';
+import { safeLocalStorageGet, safeLocalStorageSet } from '../lib/utils';
 
 export function SettingsPage() {
   const [cookies, setCookies] = useState("");
@@ -15,16 +16,16 @@ export function SettingsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const savedCookies = localStorage.getItem("yt_cookies") || "";
+    const savedCookies = safeLocalStorageGet("yt_cookies");
     const initialUAs = ensureDefaultUserAgents();
-    const savedProxiesJSON = localStorage.getItem("yt_proxies");
+    const savedProxiesJSON = safeLocalStorageGet("yt_proxies");
 
     let initialProxies: Proxy[] = [];
     if (savedProxiesJSON) {
       try {
         const parsed = JSON.parse(savedProxiesJSON);
         if (Array.isArray(parsed)) initialProxies = parsed;
-      } catch (e) {}
+      } catch {}
     }
     
     setCookies(savedCookies);
@@ -35,20 +36,20 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (!isLoaded) return;
-    localStorage.setItem("yt_proxies", JSON.stringify(proxies));
+    safeLocalStorageSet("yt_proxies", JSON.stringify(proxies));
   }, [proxies, isLoaded]);
 
   useEffect(() => {
     if (!isLoaded) return;
-    localStorage.setItem("yt_user_agents", JSON.stringify(selectedUAs));
+    safeLocalStorageSet("yt_user_agents", JSON.stringify(selectedUAs));
     if (selectedUAs.length > 0) {
-      localStorage.setItem("yt_user_agent", selectedUAs[0]);
+      safeLocalStorageSet("yt_user_agent", selectedUAs[0]);
     }
   }, [selectedUAs, isLoaded]);
 
   useEffect(() => {
     if (!isLoaded) return;
-    localStorage.setItem("yt_cookies", cookies.trim());
+    safeLocalStorageSet("yt_cookies", cookies.trim());
   }, [cookies, isLoaded]);
 
   const countYoutubeCookies = (raw: string): number => {
@@ -70,6 +71,11 @@ export function SettingsPage() {
   const handleCookieFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 256 * 1024) {
+      toast.error("Cookie file exceeds the 256 KB limit.");
+      e.target.value = "";
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === 'string' ? reader.result.trim() : '';
@@ -93,11 +99,20 @@ export function SettingsPage() {
   };
 
   const handleSave = () => {
-    localStorage.setItem("yt_cookies", cookies.trim());
-    localStorage.setItem("yt_user_agents", JSON.stringify(selectedUAs));
-    localStorage.setItem("yt_proxies", JSON.stringify(proxies));
+    const trimmedCookies = cookies.trim();
+    if (new Blob([trimmedCookies]).size > 256 * 1024) {
+      toast.error("Cookies exceed the 256 KB maximum limit.");
+      return;
+    }
+    const ok1 = safeLocalStorageSet("yt_cookies", trimmedCookies);
+    const ok2 = safeLocalStorageSet("yt_user_agents", JSON.stringify(selectedUAs));
+    const ok3 = safeLocalStorageSet("yt_proxies", JSON.stringify(proxies));
     if (selectedUAs.length > 0) {
-      localStorage.setItem("yt_user_agent", selectedUAs[0]);
+      safeLocalStorageSet("yt_user_agent", selectedUAs[0]);
+    }
+    if (!ok1 || !ok2 || !ok3) {
+      toast.error("Browser storage quota exceeded; some settings could not be saved.");
+      return;
     }
     toast.success("Settings saved successfully.");
   };
@@ -152,8 +167,8 @@ export function SettingsPage() {
                   type="button"
                   onClick={() => {
                     setSelectedUAs(USER_AGENTS);
-                    localStorage.setItem("yt_user_agents", JSON.stringify(USER_AGENTS));
-                    localStorage.setItem("yt_user_agent", USER_AGENTS[0]);
+                    safeLocalStorageSet("yt_user_agents", JSON.stringify(USER_AGENTS));
+                    safeLocalStorageSet("yt_user_agent", USER_AGENTS[0]);
                     toast.success(`Auto-selected all ${USER_AGENTS.length} User-Agents.`);
                   }}
                   className="text-[11px] font-semibold uppercase tracking-wider text-[#E04F26] hover:text-[#C83F1A]"
@@ -179,23 +194,31 @@ export function SettingsPage() {
                     />
                     <div className="flex flex-col min-w-0">
                       <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{preset.name}</span>
-                      <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[200px]">{preset.value}</span>
+                      <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-full">{preset.value}</span>
                     </div>
                   </label>
                 ))}
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={customUA}
                   onChange={(e) => setCustomUA(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addCustomUA();
+                    }
+                  }}
+                  aria-label="Custom User-Agent string"
                   placeholder="Paste a custom User-Agent..."
-                  className="flex-1 px-4 py-2 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
+                  className="flex-1 min-w-0 px-4 py-2 bg-[#F6F6F4] dark:bg-[#0D1015] border border-zinc-200 dark:border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#E04F26]/20 focus:border-[#E04F26] text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
                 />
                 <button
+                  type="button"
                   onClick={addCustomUA}
-                  className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
+                  className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors whitespace-nowrap shrink-0"
                 >
                   Add Custom
                 </button>
@@ -211,6 +234,7 @@ export function SettingsPage() {
                       <div key={ua} className="flex items-center gap-2 bg-[#F6F6F4] dark:bg-[#0D1015] px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800">
                         <span className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate max-w-[160px]">{ua}</span>
                         <button
+                          type="button"
                           onClick={() => toggleUA(ua)}
                           className="text-zinc-400 hover:text-red-500"
                           aria-label="Remove user-agent"
@@ -282,6 +306,7 @@ export function SettingsPage() {
 
         <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800">
           <button
+            type="button"
             onClick={handleSave}
             className="px-6 py-2.5 bg-[#E04F26] text-white text-xs font-semibold uppercase tracking-wider rounded-lg hover:bg-[#C83F1A] transition-colors"
           >

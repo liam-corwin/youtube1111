@@ -3,6 +3,7 @@ import { Music, Download } from "lucide-react";
 import toast from "react-hot-toast";
 import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
+import { formatAsMp3Filename, safeLocalStorageGet, triggerBlobDownload } from "../lib/utils";
 import { QueueItem } from "../types";
 import { AudioPreviewPlayer } from "./AudioPreviewPlayer";
 import { motion } from "motion/react";
@@ -27,7 +28,7 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
           : "";
 
   const handleDownload = async () => {
-    const fileName = `${(item.metadata?.title || "audio").replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").trim() || "audio"}.mp3`;
+    const fileName = formatAsMp3Filename(item.metadata?.title || "audio");
 
     if (item.blobUrl) {
       const a = document.createElement("a");
@@ -41,7 +42,7 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
     }
 
     try {
-      const ytCookies = localStorage.getItem("yt_cookies") || "";
+      const ytCookies = safeLocalStorageGet("yt_cookies");
       const activeUA = getActiveUserAgent();
       const ytProxy = getProxy();
       const res = await fetch("/api/audio", {
@@ -66,17 +67,10 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
       }
 
       const blob = await res.blob();
-      if (blob.size < 1000) {
+      if (blob.size < 1024) {
         throw new Error("Downloaded audio file is empty.");
       }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, fileName);
       toast.success("Download started");
     } catch (err: any) {
       console.warn("Download failed:", err?.message || err);
@@ -107,6 +101,10 @@ export function QueueItemCard({ item, index }: QueueItemCardProps) {
               <img
                 src={item.metadata?.thumbnail || `https://img.youtube.com/vi/${item.videoId}/hqdefault.jpg`}
                 alt={item.metadata?.title || "Video thumbnail"}
+                width={44}
+                height={44}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />

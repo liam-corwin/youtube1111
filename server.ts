@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
+import crypto from "crypto";
 import { spawn } from "child_process";
-import { createServer as createViteServer } from "vite";
 import Parser from "rss-parser";
 import nodeFetch from "node-fetch";
 import { getRandomUserAgent } from "./src/lib/userAgents";
@@ -9,13 +9,21 @@ import {
   normalizeAudioFormat,
   normalizeProxyUrl,
   isValidProxyUrl,
+  assertSafePublicProxyWithDns,
   createAgent,
   isSafePublicUrl,
+  assertSafePublicUrlWithDns,
+  isYouTubeHost,
+  isSoundCloudHost,
+  isDirectAudioPath,
+  isSupportedMediaHost,
+  normalizeYouTubeInputUrl,
   extractYouTubeVideoId,
   safeMp3FileName,
   decodeCookieHeader,
   resolveYtDlpBinary,
   ensureYtDlpBinary,
+  terminateProcess,
   isProxyConnectionError,
   classifyDownloadError,
   classifyDownloadErrorDetails,
@@ -28,6 +36,14 @@ import {
   type ExtractorOptions,
 } from "./server/audioPipeline";
 
+const MAX_FLAT_JSON_BYTES = 16 * 1024 * 1024;
+
+function sanitizeProxyParam(raw?: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed && isValidProxyUrl(trimmed) ? trimmed : undefined;
+}
+
 async function fetchWithProxyFallback(
   targetUrl: string,
   options: {
@@ -39,6 +55,7 @@ async function fetchWithProxyFallback(
     onProxyFailed?: () => void;
   }
 ) {
+  const validProxy = sanitizeProxyParam(options.proxyUrl);
   const attempt = async (proxy?: string) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 8000);
@@ -55,7 +72,7 @@ async function fetchWithProxyFallback(
     }
   };
 
-  if (!options.proxyUrl) {
+  if (!validProxy) {
     return attempt(undefined);
   }
 
@@ -64,7 +81,7 @@ async function fetchWithProxyFallback(
   } catch (directErr: any) {
     console.log(`[fetch] Direct failed for ${targetUrl} (${directErr?.message || directErr}), trying proxy...`);
     try {
-      return await attempt(options.proxyUrl);
+      return await attempt(validProxy);
     } catch (proxyErr) {
       options.onProxyFailed?.();
       throw proxyErr;
@@ -72,12 +89,49 @@ async function fetchWithProxyFallback(
   }
 }
 
-
-
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    next();
+  });
+
+  // Lightweight sliding-window rate limiter to protect server resources without blocking batch workflows
+  const createRateLimiter = (windowMs: number, maxRequests: number) => {
+    const hits = new Map<string, { count: number; resetAt: number }>();
+    const cleanupTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [k, v] of hits.entries()) {
+        if (v.resetAt <= now) hits.delete(k);
+      }
+    }, windowMs);
+    if (typeof cleanupTimer.unref === "function") cleanupTimer.unref();
+
+    return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const ip = req.ip || req.socket.remoteAddress || "unknown";
+      const now = Date.now();
+      const rec = hits.get(ip);
+      if (!rec || rec.resetAt <= now) {
+        hits.set(ip, { count: 1, resetAt: now + windowMs });
+        return next();
+      }
+      if (rec.count >= maxRequests) {
+        res.setHeader("Retry-After", String(Math.ceil((rec.resetAt - now) / 1000)));
+        return res.status(429).json({ error: "Too many requests. Please wait a moment and try again." });
+      }
+      rec.count++;
+      return next();
+    };
+  };
+
+  app.use("/api", createRateLimiter(60_000, 360));
+  app.use("/api/contact", createRateLimiter(60_000, 15));
   app.use(express.json({ limit: '2mb' }));
 
   app.get("/api/test-proxy", async (req, res) => {
@@ -86,14 +140,11 @@ async function startServer() {
       if (!proxyUrl || typeof proxyUrl !== "string") {
         return res.status(400).json({ error: "Missing proxy URL" });
       }
-      const normalizedProxy = normalizeProxyUrl(proxyUrl);
+      let normalizedProxy: string;
       try {
-        const parsedProxy = new URL(normalizedProxy);
-        if (!['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:', 'socks:'].includes(parsedProxy.protocol)) {
-          return res.status(400).json({ error: "Unsupported proxy protocol" });
-        }
+        normalizedProxy = await assertSafePublicProxyWithDns(proxyUrl);
       } catch {
-        return res.status(400).json({ error: "Invalid proxy URL format" });
+        return res.status(400).json({ error: "Invalid or restricted proxy URL format" });
       }
 
       const fastMode = req.query.fast === '1' || req.query.fast === 'true';
@@ -176,7 +227,7 @@ async function startServer() {
       }
     } catch (error: any) {
       console.log("[test-proxy] Unexpected error:", error?.message || error);
-      res.status(500).json({ error: "Proxy test failed: " + (error?.message || "Unknown error") });
+      res.status(500).json({ error: "Proxy test failed due to an unexpected network error." });
     }
   });
 
@@ -190,45 +241,36 @@ async function startServer() {
         return res.status(400).json({ error: "Missing or invalid URL" });
       }
 
-      // Basic validation
-      if (!url.includes("youtube.com") && !url.includes("youtu.be")) {
-         return res.status(400).json({ error: "Not a YouTube URL" });
+      const normalizedMetaUrl = normalizeYouTubeInputUrl(url);
+      if (!normalizedMetaUrl) {
+        return res.status(400).json({ error: "Not a YouTube URL" });
       }
 
-      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`;
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(normalizedMetaUrl.toString())}&format=json`;
+      const fallbackVideoId = extractYouTubeVideoId(normalizedMetaUrl.toString()) || "";
       let response;
       try {
         response = await fetchWithProxyFallback(oembedUrl, {
           headers: {
             'User-Agent': getRandomUserAgent()
           },
-          proxyUrl: proxyHeader && typeof proxyHeader === 'string' ? proxyHeader : undefined,
+          proxyUrl: proxyHeader && typeof proxyHeader === 'string' && isValidProxyUrl(proxyHeader) ? proxyHeader : undefined,
           timeoutMs: 8000,
         });
       } catch (fetchError) {
         console.error("Metadata fetch network error:", (fetchError as Error).message);
-        // Fallback to mock data if network error (e.g. proxy failure)
-        let videoId = "";
-        if (url.includes('v=')) videoId = url.split('v=')[1].split('&')[0];
-        else if (url.includes('youtu.be/')) videoId = url.split('youtu.be/')[1].split(/[?#]/)[0];
-
         return res.json({
-          title: "Audio Track",
+          title: fallbackVideoId ? `YouTube Video ${fallbackVideoId}` : "Audio Track",
           author_name: "YouTube",
-          thumbnail_url: videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : ""
+          thumbnail_url: fallbackVideoId ? `https://img.youtube.com/vi/${fallbackVideoId}/hqdefault.jpg` : ""
         });
       }
-      
-      if (!response.ok) {
-        let videoId = "";
-        if (url.includes('v=')) videoId = url.split('v=')[1].split('&')[0];
-        else if (url.includes('youtu.be/')) videoId = url.split('youtu.be/')[1].split(/[?#]/)[0];
-        else if (url.includes('/shorts/')) videoId = url.split('/shorts/')[1].split(/[?#]/)[0];
 
+      if (!response.ok) {
         return res.json({
-          title: videoId ? `YouTube Video ${videoId}` : "Audio Track",
+          title: fallbackVideoId ? `YouTube Video ${fallbackVideoId}` : "Audio Track",
           author_name: "YouTube",
-          thumbnail_url: videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : ""
+          thumbnail_url: fallbackVideoId ? `https://img.youtube.com/vi/${fallbackVideoId}/hqdefault.jpg` : ""
         });
       }
 
@@ -389,6 +431,180 @@ async function startServer() {
     publishedTs?: number;
   };
 
+  const fetchYouTubeContinuations = async (opts: {
+    html: string;
+    initialContinuation: string | null;
+    collectPage: (nextItems: any[]) => string | null;
+    getCount: () => number;
+    maxVideos: number;
+    rawProxy?: string;
+    onProxyFailed?: () => void;
+  }) => {
+    let continuation = opts.initialContinuation;
+    const apiKey = (opts.html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1];
+    const clientVersion = (opts.html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || "2.20261222.00.00";
+    if (!continuation || !apiKey || opts.getCount() >= opts.maxVideos) return;
+
+    const startedAt = Date.now();
+    let pages = 1;
+    while (continuation && pages < 50 && opts.getCount() < opts.maxVideos && Date.now() - startedAt < 25000) {
+      try {
+        const contRes = await fetchWithProxyFallback(
+          `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": getRandomUserAgent(),
+              "Accept-Language": "en-US,en;q=0.9",
+            },
+            body: JSON.stringify({
+              context: {
+                client: {
+                  clientName: "WEB",
+                  clientVersion,
+                  hl: "en",
+                  gl: "US",
+                },
+              },
+              continuation,
+            }),
+            proxyUrl: opts.rawProxy,
+            timeoutMs: 6000,
+            onProxyFailed: opts.onProxyFailed,
+          }
+        );
+        if (!contRes.ok) break;
+        const contJson: any = await contRes.json();
+        const actions = Array.isArray(contJson?.onResponseReceivedActions)
+          ? contJson.onResponseReceivedActions
+          : [];
+        const nextItems =
+          actions.find((a: any) => Array.isArray(a?.appendContinuationItemsAction?.continuationItems))
+            ?.appendContinuationItemsAction?.continuationItems ||
+          actions.find((a: any) => Array.isArray(a?.reloadContinuationItemsCommand?.continuationItems))
+            ?.reloadContinuationItemsCommand?.continuationItems ||
+          [];
+        if (!Array.isArray(nextItems) || nextItems.length === 0) break;
+        const prevCount = opts.getCount();
+        continuation = opts.collectPage(nextItems);
+        if (opts.getCount() === prevCount && !continuation) break;
+        pages++;
+      } catch {
+        break;
+      }
+    }
+  };
+
+  const fetchYouTubeRssEntries = async (
+    feedUrl: string,
+    rawProxy?: string,
+    onProxyFailed?: () => void
+  ): Promise<{ title?: string; entries: ExtractedVideoEntry[] }> => {
+    const rssRes = await fetchWithProxyFallback(feedUrl, {
+      headers: { "User-Agent": getRandomUserAgent() },
+      proxyUrl: rawProxy,
+      timeoutMs: 6000,
+      onProxyFailed,
+    });
+    if (!rssRes.ok) return { entries: [] };
+    const xml = await rssRes.text();
+    const parser = new Parser();
+    const feed = await parser.parseString(xml);
+    const entries: ExtractedVideoEntry[] = [];
+    for (const entry of feed.items || []) {
+      const link = entry.link || "";
+      const idMatch =
+        link.match(/v=([0-9A-Za-z_-]{11})/) ||
+        (entry.id || "").match(/yt:video:([0-9A-Za-z_-]{11})/);
+      if (!idMatch) continue;
+      const iso = entry.isoDate || entry.pubDate || "";
+      const ts = iso ? Date.parse(iso) : NaN;
+      const formattedDate = !Number.isNaN(ts) ? new Date(ts).toISOString().slice(0, 10) : "";
+      entries.push({
+        id: idMatch[1],
+        title: entry.title || `YouTube Video ${idMatch[1]}`,
+        url: `https://youtube.com/watch?v=${idMatch[1]}`,
+        publishedText: formattedDate || undefined,
+        publishedTs: !Number.isNaN(ts) ? ts : undefined,
+      });
+    }
+    return { title: feed.title, entries };
+  };
+
+  const runYtDlpFlatJson = async (
+    targetOrSearch: string,
+    opts: { rawProxy?: string; maxItems?: number; timeoutMs?: number } = {}
+  ): Promise<any> => {
+    if (/^https?:\/\//i.test(targetOrSearch)) {
+      await assertSafePublicUrlWithDns(targetOrSearch);
+    }
+    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
+    if (!binary) {
+      throw new Error("Media extractor binary (yt-dlp) is missing on the server.");
+    }
+    const validProxy = sanitizeProxyParam(opts.rawProxy);
+    if (validProxy) {
+      await assertSafePublicProxyWithDns(validProxy);
+    }
+    const args = [
+      targetOrSearch,
+      "--dump-single-json",
+      "--flat-playlist",
+      "--no-warnings",
+      "--quiet",
+      "--no-cache-dir",
+      "--socket-timeout", "10",
+    ];
+    if (typeof opts.maxItems === "number" && opts.maxItems > 0) {
+      args.push("--playlist-end", String(opts.maxItems));
+    }
+    if (validProxy) {
+      args.push("--proxy", normalizeProxyUrl(validProxy));
+    }
+
+    return await new Promise((resolve, reject) => {
+      const proc = spawn(binary, args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let errOut = "";
+      let truncated = false;
+      const timer = setTimeout(() => {
+        terminateProcess(proc);
+        reject(new Error("Extraction timed out."));
+      }, opts.timeoutMs ?? 20_000);
+
+      proc.stdout?.on("data", (c: Buffer) => {
+        if (truncated) return;
+        if (totalBytes + c.length > MAX_FLAT_JSON_BYTES) {
+          truncated = true;
+          terminateProcess(proc);
+          return;
+        }
+        chunks.push(c);
+        totalBytes += c.length;
+      });
+      proc.stderr?.on("data", (c: Buffer) => {
+        if (errOut.length < 4096) errOut += c.toString();
+      });
+      proc.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      proc.on("close", () => {
+        clearTimeout(timer);
+        if (truncated) {
+          return reject(new Error("Extractor JSON output exceeded maximum size limit."));
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        } catch {
+          reject(new Error(errOut.trim().split("\n")[0] || "Could not parse metadata from URL."));
+        }
+      });
+    });
+  };
+
   const extractChannelFromHtml = async (
     html: string,
     options?: { rawProxy?: string; maxVideos?: number; preferredTab?: string; onProxyFailed?: () => void }
@@ -411,9 +627,12 @@ async function startServer() {
         const vr = i.richItemRenderer?.content?.videoRenderer || i.videoRenderer;
         if (vr && vr.videoId) {
           const publishedText = extractDateFromVideoInfo(vr);
+          const joinedTitle = Array.isArray(vr.title?.runs)
+            ? vr.title.runs.map((r: any) => r?.text || "").join("").trim()
+            : "";
           pushUnique({
             id: vr.videoId,
-            title: vr.title?.runs?.[0]?.text || vr.title?.simpleText || "Unknown Title",
+            title: joinedTitle || vr.title?.simpleText || "Unknown Title",
             url: `https://youtube.com/watch?v=${vr.videoId}`,
             publishedText: publishedText || undefined,
             publishedTs: parseRelativeDateToTs(publishedText),
@@ -491,61 +710,16 @@ async function startServer() {
       const items = videosTab?.tabRenderer?.content?.richGridRenderer?.contents;
 
       if (Array.isArray(items) && items.length > 0) {
-        let continuation = collectItems(items);
-        const apiKey = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1];
-        const clientVersion = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || '2.20261222.00.00';
-
-        if (continuation && apiKey && videos.length < maxVideos) {
-          const startedAt = Date.now();
-          let pages = 1;
-          while (continuation && pages < 50 && videos.length < maxVideos && Date.now() - startedAt < 25000) {
-            try {
-              const contRes = await fetchWithProxyFallback(
-                `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
-                {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'User-Agent': getRandomUserAgent(),
-                    'Accept-Language': 'en-US,en;q=0.9',
-                  },
-                  body: JSON.stringify({
-                    context: {
-                      client: {
-                        clientName: 'WEB',
-                        clientVersion,
-                        hl: 'en',
-                        gl: 'US',
-                      },
-                    },
-                    continuation,
-                  }),
-                  proxyUrl: options?.rawProxy,
-                  timeoutMs: 6000,
-                  onProxyFailed: options?.onProxyFailed,
-                }
-              );
-              if (!contRes.ok) break;
-              const contJson: any = await contRes.json();
-              const actions = Array.isArray(contJson?.onResponseReceivedActions)
-                ? contJson.onResponseReceivedActions
-                : [];
-              const nextItems =
-                actions.find((a: any) => Array.isArray(a?.appendContinuationItemsAction?.continuationItems))
-                  ?.appendContinuationItemsAction?.continuationItems ||
-                actions.find((a: any) => Array.isArray(a?.reloadContinuationItemsCommand?.continuationItems))
-                  ?.reloadContinuationItemsCommand?.continuationItems ||
-                [];
-              if (!Array.isArray(nextItems) || nextItems.length === 0) break;
-              const prevCount = videos.length;
-              continuation = collectItems(nextItems);
-              if (videos.length === prevCount && !continuation) break;
-              pages++;
-            } catch {
-              break;
-            }
-          }
-        }
+        const initialCont = collectItems(items);
+        await fetchYouTubeContinuations({
+          html,
+          initialContinuation: initialCont,
+          collectPage: collectItems,
+          getCount: () => videos.length,
+          maxVideos,
+          rawProxy: options?.rawProxy,
+          onProxyFailed: options?.onProxyFailed,
+        });
       }
     }
 
@@ -556,24 +730,12 @@ async function startServer() {
         html.match(/"channelId":"(UC[0-9A-Za-z_-]{22})"/);
       if (channelIdMatch) {
         try {
-          const parser = new Parser();
-          const feed = await parser.parseURL(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelIdMatch[1]}`);
-          for (const entry of feed.items || []) {
-            const link = entry.link || "";
-            const idMatch = link.match(/v=([0-9A-Za-z_-]{11})/) || (entry.id || "").match(/yt:video:([0-9A-Za-z_-]{11})/);
-            if (idMatch) {
-              const iso = entry.isoDate || entry.pubDate || '';
-              const ts = iso ? Date.parse(iso) : NaN;
-              const formattedDate = !Number.isNaN(ts) ? new Date(ts).toISOString().slice(0, 10) : '';
-              pushUnique({
-                id: idMatch[1],
-                title: entry.title || "Unknown Title",
-                url: `https://youtube.com/watch?v=${idMatch[1]}`,
-                publishedText: formattedDate || undefined,
-                publishedTs: !Number.isNaN(ts) ? ts : undefined,
-              });
-            }
-          }
+          const { entries } = await fetchYouTubeRssEntries(
+            `https://www.youtube.com/feeds/videos.xml?channel_id=${channelIdMatch[1]}`,
+            options?.rawProxy,
+            options?.onProxyFailed
+          );
+          for (const e of entries) pushUnique(e);
         } catch (rssErr) {
           console.warn("RSS fallback failed:", (rssErr as Error).message);
         }
@@ -619,7 +781,10 @@ async function startServer() {
         }
         if (node.playlistVideoRenderer && node.playlistVideoRenderer.videoId) {
           const vr = node.playlistVideoRenderer;
-          const title = vr.title?.runs?.[0]?.text || vr.title?.simpleText || '';
+          const joinedTitle = Array.isArray(vr.title?.runs)
+            ? vr.title.runs.map((r: any) => r?.text || '').join('').trim()
+            : '';
+          const title = joinedTitle || vr.title?.simpleText || '';
           if (title) addVideo(vr.videoId, title, extractDateFromVideoInfo(vr));
           continue;
         }
@@ -661,61 +826,16 @@ async function startServer() {
             parsed?.header?.playlistHeaderRenderer?.title?.simpleText ||
             parsed?.header?.pageHeaderRenderer?.pageTitle;
 
-          let continuation = collectPlaylistNode(parsed);
-          const apiKey = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1];
-          const clientVersion = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || '2.20261222.00.00';
-
-          if (continuation && apiKey && videos.length < maxVideos) {
-            const startedAt = Date.now();
-            let pages = 1;
-            while (continuation && pages < 50 && videos.length < maxVideos && Date.now() - startedAt < 25000) {
-              try {
-                const contRes = await fetchWithProxyFallback(
-                  `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(apiKey)}`,
-                  {
-                    method: 'POST',
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'User-Agent': getRandomUserAgent(),
-                      'Accept-Language': 'en-US,en;q=0.9',
-                    },
-                    body: JSON.stringify({
-                      context: {
-                        client: {
-                          clientName: 'WEB',
-                          clientVersion,
-                          hl: 'en',
-                          gl: 'US',
-                        },
-                      },
-                      continuation,
-                    }),
-                    proxyUrl: rawProxy,
-                    timeoutMs: 6000,
-                    onProxyFailed,
-                  }
-                );
-                if (!contRes.ok) break;
-                const contJson: any = await contRes.json();
-                const actions = Array.isArray(contJson?.onResponseReceivedActions)
-                  ? contJson.onResponseReceivedActions
-                  : [];
-                const nextItems =
-                  actions.find((a: any) => Array.isArray(a?.appendContinuationItemsAction?.continuationItems))
-                    ?.appendContinuationItemsAction?.continuationItems ||
-                  actions.find((a: any) => Array.isArray(a?.reloadContinuationItemsCommand?.continuationItems))
-                    ?.reloadContinuationItemsCommand?.continuationItems ||
-                  [];
-                if (!Array.isArray(nextItems) || nextItems.length === 0) break;
-                const prevCount = videos.length;
-                continuation = collectPlaylistNode(nextItems);
-                if (videos.length === prevCount && !continuation) break;
-                pages++;
-              } catch {
-                break;
-              }
-            }
-          }
+          const initialCont = collectPlaylistNode(parsed);
+          await fetchYouTubeContinuations({
+            html,
+            initialContinuation: initialCont,
+            collectPage: collectPlaylistNode,
+            getCount: () => videos.length,
+            maxVideos,
+            rawProxy,
+            onProxyFailed,
+          });
         }
       }
     } catch (err) {
@@ -725,49 +845,14 @@ async function startServer() {
     // Fallback 1: yt-dlp --flat-playlist (handles YouTube Music, RD mixes, and layout changes)
     if (videos.length === 0) {
       try {
-        const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
-        if (binary) {
-          const args = [
-            playlistUrl,
-            '--dump-single-json',
-            '--flat-playlist',
-            '--no-warnings',
-            '--quiet',
-            '--no-cache-dir',
-            '--socket-timeout', '10',
-            '--playlist-end', String(maxVideos),
-          ];
-          if (rawProxy) args.push('--proxy', normalizeProxyUrl(rawProxy));
-
-          const data: any = await new Promise((resolve, reject) => {
-            const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-            let out = '';
-            let errOut = '';
-            const timer = setTimeout(() => {
-              try { proc.kill(); } catch {}
-              reject(new Error('Playlist extraction timed out.'));
-            }, 25000);
-            proc.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
-            proc.stderr?.on('data', (c: Buffer) => { errOut += c.toString(); });
-            proc.on('error', (e) => { clearTimeout(timer); reject(e); });
-            proc.on('close', () => {
-              clearTimeout(timer);
-              try {
-                resolve(JSON.parse(out));
-              } catch {
-                reject(new Error(errOut.trim().split('\n')[0] || 'Could not parse playlist JSON.'));
-              }
-            });
-          });
-
-          playlistTitle = playlistTitle || (typeof data?.title === 'string' ? data.title : undefined);
-          if (Array.isArray(data?.entries)) {
-            for (const e of data.entries) {
-              const id = typeof e?.id === 'string' && /^[0-9A-Za-z_-]{11}$/.test(e.id) ? e.id : '';
-              const title = typeof e?.title === 'string' ? e.title : '';
-              if (id && title && title !== '[Deleted video]' && title !== '[Private video]') {
-                addVideo(id, title);
-              }
+        const data = await runYtDlpFlatJson(playlistUrl, { rawProxy, maxItems: maxVideos, timeoutMs: 25_000 });
+        playlistTitle = playlistTitle || (typeof data?.title === "string" ? data.title : undefined);
+        if (Array.isArray(data?.entries)) {
+          for (const e of data.entries) {
+            const id = typeof e?.id === "string" && /^[0-9A-Za-z_-]{11}$/.test(e.id) ? e.id : "";
+            const title = typeof e?.title === "string" ? e.title : "";
+            if (id && title && title !== "[Deleted video]" && title !== "[Private video]") {
+              addVideo(id, title);
             }
           }
         }
@@ -779,23 +864,14 @@ async function startServer() {
     // Fallback 2: RSS feed
     if (videos.length === 0) {
       try {
-        const parser = new Parser();
-        const feed = await parser.parseURL(`https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(playlistId)}`);
-        playlistTitle = playlistTitle || feed.title;
-        for (const entry of feed.items || []) {
-          const link = entry.link || "";
-          const idMatch = link.match(/v=([0-9A-Za-z_-]{11})/) || (entry.id || "").match(/yt:video:([0-9A-Za-z_-]{11})/);
-          if (idMatch) {
-            const iso = entry.isoDate || entry.pubDate || '';
-            const ts = iso ? Date.parse(iso) : NaN;
-            const formattedDate = !Number.isNaN(ts) ? new Date(ts).toISOString().slice(0, 10) : '';
-            addVideo(
-              idMatch[1],
-              entry.title || `YouTube Video ${idMatch[1]}`,
-              formattedDate || undefined,
-              !Number.isNaN(ts) ? ts : undefined
-            );
-          }
+        const { title: feedTitle, entries } = await fetchYouTubeRssEntries(
+          `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(playlistId)}`,
+          rawProxy,
+          onProxyFailed
+        );
+        playlistTitle = playlistTitle || feedTitle;
+        for (const e of entries) {
+          addVideo(e.id, e.title, e.publishedText, e.publishedTs);
         }
       } catch (rssErr) {
         console.log("[playlist-extract] RSS fallback failed:", (rssErr as Error).message);
@@ -842,38 +918,6 @@ async function startServer() {
     throw new Error("Could not extract title for this video");
   };
 
-  const extractVideoIdFromUrl = (parsedUrl: URL): string | null => {
-    const host = parsedUrl.hostname.toLowerCase();
-    if (host === 'youtu.be') {
-      const seg = parsedUrl.pathname.replace(/^\/+/, '').split('/')[0];
-      return /^[0-9A-Za-z_-]{11}$/.test(seg) ? seg : null;
-    }
-    const vParam = parsedUrl.searchParams.get('v');
-    if (vParam && /^[0-9A-Za-z_-]{11}$/.test(vParam)) return vParam;
-    const pathMatch = parsedUrl.pathname.match(/\/(?:shorts|embed|live|v)\/([0-9A-Za-z_-]{11})/);
-    return pathMatch ? pathMatch[1] : null;
-  };
-
-  const normalizeYouTubeInputUrl = (raw: string): URL | null => {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const candidate = /^@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(trimmed)
-      ? `https://www.youtube.com/${trimmed}`
-      : trimmed.startsWith('http://') || trimmed.startsWith('https://')
-        ? trimmed
-        : `https://${trimmed}`;
-    try {
-      const parsed = new URL(candidate);
-      const host = parsed.hostname.toLowerCase();
-      if (host !== 'youtube.com' && !host.endsWith('.youtube.com') && host !== 'youtu.be') {
-        return null;
-      }
-      return parsed;
-    } catch {
-      return null;
-    }
-  };
-
   const buildChannelFetchUrl = (parsedUrl: URL): { fetchUrl: string; preferredTab: string } => {
     const out = new URL(parsedUrl.toString());
     let cleanPath = out.pathname.replace(/\/+$/, '');
@@ -892,42 +936,8 @@ async function startServer() {
     rawProxy?: string,
     maxVideos = 1500
   ): Promise<ExtractedVideoEntry[]> => {
-    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
-    if (!binary) return [];
-    const args = [
-      targetUrl,
-      '--dump-single-json',
-      '--flat-playlist',
-      '--no-warnings',
-      '--quiet',
-      '--no-cache-dir',
-      '--socket-timeout', '10',
-      '--playlist-end', String(maxVideos),
-    ];
-    if (rawProxy) args.push('--proxy', normalizeProxyUrl(rawProxy));
-
     try {
-      const data: any = await new Promise((resolve, reject) => {
-        const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-        let out = '';
-        let errOut = '';
-        const timer = setTimeout(() => {
-          try { proc.kill(); } catch {}
-          reject(new Error('Channel extraction timed out.'));
-        }, 25000);
-        proc.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
-        proc.stderr?.on('data', (c: Buffer) => { errOut += c.toString(); });
-        proc.on('error', (e) => { clearTimeout(timer); reject(e); });
-        proc.on('close', () => {
-          clearTimeout(timer);
-          try {
-            resolve(JSON.parse(out));
-          } catch {
-            reject(new Error(errOut.trim().split('\n')[0] || 'Could not parse channel JSON.'));
-          }
-        });
-      });
-
+      const data = await runYtDlpFlatJson(targetUrl, { rawProxy, maxItems: maxVideos, timeoutMs: 25_000 });
       const entries = Array.isArray(data?.entries) ? data.entries : [];
       const result: ExtractedVideoEntry[] = [];
       const seen = new Set<string>();
@@ -967,10 +977,18 @@ async function startServer() {
         return res.status(400).json({ error: "Please enter a valid YouTube link (channel, @handle, playlist, or video)" });
       }
 
-      const rawProxy = proxyHeader && typeof proxyHeader === 'string' ? proxyHeader.trim() : undefined;
+      const rawProxyParam = sanitizeProxyParam(proxyHeader);
+      let rawProxy: string | undefined;
+      if (rawProxyParam) {
+        try {
+          rawProxy = await assertSafePublicProxyWithDns(rawProxyParam);
+        } catch {
+          rawProxy = undefined;
+        }
+      }
       const onProxyFailed = () => { res.setHeader("X-Proxy-Failed", "true"); };
       const listId = parsedUrl.searchParams.get('list');
-      const videoId = extractVideoIdFromUrl(parsedUrl);
+      const videoId = extractYouTubeVideoId(parsedUrl.toString());
 
       // 1. Any YouTube playlist (playlist?list=..., music.youtube.com/playlist?list=..., watch?v=...&list=..., youtu.be/...?list=...)
       if (listId) {
@@ -985,8 +1003,14 @@ async function startServer() {
 
       // 2. Single YouTube video (watch?v=..., youtu.be/..., /shorts/..., /live/..., /embed/...)
       if (videoId) {
-        const video = await extractSingleVideoTitle(videoId, rawProxy);
-        return res.json({ videos: [video], sourceType: 'video' });
+        try {
+          const video = await extractSingleVideoTitle(videoId, rawProxy);
+          return res.json({ videos: [video], sourceType: 'video' });
+        } catch (singleErr: any) {
+          const msg = singleErr?.message || "Video not found or unavailable";
+          const statusCode = /unavailable|not found|404/i.test(msg) ? 404 : 502;
+          return res.status(statusCode).json({ error: msg });
+        }
       }
 
       // 3. Any YouTube channel URL (@handle, /channel/UC..., /c/..., /user/..., /shorts, /streams, /videos, /playlists)
@@ -1013,7 +1037,7 @@ async function startServer() {
       }
 
       if (videos.length === 0) {
-        return res.status(parsed ? 404 : 500).json({ error: "No videos found for this YouTube link." });
+        return res.status(parsed ? 404 : 502).json({ error: "No videos found for this YouTube link." });
       }
 
       res.json({ videos, sourceType: 'channel' });
@@ -1023,77 +1047,39 @@ async function startServer() {
     }
   });
 
-  const isDirectAudioPath = (pathname: string): boolean => {
-    return /\.(mp3|m4a|aac|wav|ogg|opus|flac|webm)$/i.test(pathname);
-  };
-
   const extractYtDlpEntries = async (
     targetUrl: string,
     rawProxy?: string
   ): Promise<Array<{ id: string; title: string; url: string }>> => {
-    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
-    if (!binary) {
-      throw new Error('Media extractor binary (yt-dlp) is missing on the server.');
+    const parsed = await runYtDlpFlatJson(targetUrl, { rawProxy, maxItems: 50, timeoutMs: 15_000 });
+    if (Array.isArray(parsed?.entries) && parsed.entries.length > 0) {
+      return parsed.entries
+        .filter((e: any) => e && (e.title || e.id))
+        .map((e: any) => {
+          const rawCandidate = String(e.url || e.webpage_url || targetUrl);
+          const safeCandidate = isSafePublicUrl(rawCandidate)?.toString() || targetUrl;
+          return {
+            id: String(e.id || e.url || Math.random().toString(36).slice(2)),
+            title: String(e.title || e.id || 'Audio Track').trim(),
+            url: safeCandidate,
+          };
+        });
     }
-    const args = [
-      targetUrl,
-      '--dump-single-json',
-      '--flat-playlist',
-      '--no-warnings',
-      '--quiet',
-      '--no-cache-dir',
-      '--socket-timeout', '10',
-      '--playlist-end', '50',
-    ];
-    if (rawProxy) args.push('--proxy', normalizeProxyUrl(rawProxy));
-
-    return await new Promise((resolve, reject) => {
-      const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-      let out = '';
-      let errOut = '';
-      const timer = setTimeout(() => {
-        try { proc.kill(); } catch {}
-        reject(new Error('Extraction timed out.'));
-      }, 15000);
-      proc.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
-      proc.stderr?.on('data', (c: Buffer) => { errOut += c.toString(); });
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      proc.on('close', () => {
-        clearTimeout(timer);
-        try {
-          const parsed = JSON.parse(out);
-          if (Array.isArray(parsed?.entries) && parsed.entries.length > 0) {
-            const list = parsed.entries
-              .filter((e: any) => e && (e.title || e.id))
-              .map((e: any) => ({
-                id: String(e.id || e.url || Math.random().toString(36).slice(2)),
-                title: String(e.title || e.id || 'Audio Track').trim(),
-                url: String(e.url || e.webpage_url || targetUrl),
-              }));
-            return resolve(list);
-          }
-          if (parsed?.title || parsed?.id) {
-            return resolve([{
-              id: String(parsed.id || targetUrl),
-              title: String(parsed.title || 'Audio Track').trim(),
-              url: String(parsed.webpage_url || targetUrl),
-            }]);
-          }
-          reject(new Error(errOut.trim().split('\n')[0] || 'No playable tracks found at this URL.'));
-        } catch {
-          reject(new Error(errOut.trim().split('\n')[0] || 'Could not parse metadata from URL.'));
-        }
-      });
-    });
+    if (parsed?.title || parsed?.id) {
+      const safePage = parsed.webpage_url ? (isSafePublicUrl(String(parsed.webpage_url))?.toString() || targetUrl) : targetUrl;
+      return [{
+        id: String(parsed.id || targetUrl),
+        title: String(parsed.title || 'Audio Track').trim(),
+        url: safePage,
+      }];
+    }
+    throw new Error('No playable tracks found at this URL.');
   };
 
   app.post("/api/extract-titles", async (req, res) => {
     try {
       const rawUrls = Array.isArray(req.body?.urls) ? req.body.urls : [];
-      const rawProxy = typeof req.body?.proxy === 'string' ? req.body.proxy.trim() : undefined;
+      const rawProxy = sanitizeProxyParam(req.body?.proxy);
 
       const cleanedInputs: string[] = Array.from(
         new Set<string>(
@@ -1149,7 +1135,7 @@ async function startServer() {
       const looksLikeUrl = (s: string): boolean => {
         if (/^https?:\/\//i.test(s)) return true;
         if (isBareHandle(s)) return true;
-        return /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(s) || /^(?:www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com)/i.test(s);
+        return /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(s) || /^(?:www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|audius\.co|archive\.org|bandcamp\.com|mixcloud\.com|dailymotion\.com|vimeo\.com|jamendo\.com)/i.test(s);
       };
 
       const processOne = async (input: string) => {
@@ -1184,7 +1170,7 @@ async function startServer() {
           }
 
           // 2. SoundCloud track or set/playlist
-          if (host === 'soundcloud.com' || host.endsWith('.soundcloud.com') || host === 'on.soundcloud.com') {
+          if (isSoundCloudHost(host)) {
             const entries = await extractYtDlpEntries(normalizedUrl, rawProxy);
             const label = entries.length > 1 ? 'SoundCloud Playlist' : 'SoundCloud';
             for (const e of entries) {
@@ -1268,9 +1254,9 @@ async function startServer() {
           }
 
           // 5. YouTube (video, playlist, or channel)
-          if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
+          if (isYouTubeHost(host)) {
             const listId = parsedUrl.searchParams.get('list');
-            const videoId = extractVideoIdFromUrl(parsedUrl);
+            const videoId = extractYouTubeVideoId(normalizedUrl);
             const isPlaylistPath = parsedUrl.pathname.startsWith('/playlist');
 
             if (listId && (isPlaylistPath || !videoId)) {
@@ -1287,14 +1273,19 @@ async function startServer() {
             }
 
             if (videoId) {
-              const video = await extractSingleVideoTitle(videoId, rawProxy);
-              pushItem(video, "YouTube Video", 'video');
               if (listId) {
                 const { videos, playlistTitle } = await extractPlaylistVideos(listId, rawProxy, () => {
                   proxyFailed = true;
                 });
                 const label = playlistTitle ? playlistTitle.trim() : `Playlist (${listId})`;
                 for (const v of videos) pushItem(v, label, 'playlist');
+                if (!videos.some((v) => v.id === videoId)) {
+                  const video = await extractSingleVideoTitle(videoId, rawProxy);
+                  pushItem(video, "YouTube Video", 'video');
+                }
+              } else {
+                const video = await extractSingleVideoTitle(videoId, rawProxy);
+                pushItem(video, "YouTube Video", 'video');
               }
               return;
             }
@@ -1331,14 +1322,7 @@ async function startServer() {
           }
 
           // 6. Other supported media platforms (Bandcamp, Mixcloud, Dailymotion, Vimeo, etc.) via yt-dlp
-          const supportedMedia =
-            host.includes('bandcamp.com') ||
-            host.includes('mixcloud.com') ||
-            host.includes('dailymotion.com') ||
-            host === 'dai.ly' ||
-            host.includes('vimeo.com') ||
-            host.includes('jamendo.com');
-          if (supportedMedia) {
+          if (isSupportedMediaHost(host)) {
             const entries = await extractYtDlpEntries(normalizedUrl, rawProxy);
             for (const e of entries) {
               pushItem({ id: e.id, title: e.title, url: e.url }, host, 'media');
@@ -1419,18 +1403,24 @@ async function startServer() {
         return res.status(400).json({ error: "Missing or invalid URL", code: "INVALID_URL" });
       }
 
-      const safeUrl = isSafePublicUrl(rawUrl);
-      if (!safeUrl) {
+      let safeUrl: URL;
+      try {
+        safeUrl = await assertSafePublicUrlWithDns(rawUrl);
+      } catch {
         return res.status(400).json({ error: "Invalid or restricted URL.", code: "INVALID_URL" });
       }
 
-      if (proxyHeader && !isValidProxyUrl(proxyHeader)) {
-        return res.status(400).json({ error: "Invalid proxy URL format.", code: "INVALID_PROXY" });
+      if (proxyHeader) {
+        try {
+          await assertSafePublicProxyWithDns(proxyHeader);
+        } catch {
+          return res.status(400).json({ error: "Invalid proxy URL format.", code: "INVALID_PROXY" });
+        }
       }
 
       const url = safeUrl.toString();
       const host = safeUrl.hostname.toLowerCase();
-      const isYouTube = host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be";
+      const isYouTube = isYouTubeHost(host);
       const videoId = isYouTube ? extractYouTubeVideoId(url) : null;
 
       const baseOpts: ExtractorOptions = {
@@ -1754,19 +1744,26 @@ async function startServer() {
       if (!res.ok) return [];
       const data: any = await res.json();
       const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+      const validDocs = docs
+        .slice(0, limit)
+        .filter((doc: any) => typeof doc?.identifier === 'string' && /^[A-Za-z0-9._-]+$/.test(doc.identifier));
+      const resolvedList = await Promise.all(
+        validDocs.map(async (doc: any) => {
+          const resolved = await resolveArchiveMp3File(doc.identifier);
+          return resolved ? { doc, resolved } : null;
+        })
+      );
       const hits: AudioSearchHit[] = [];
-      for (const doc of docs.slice(0, limit)) {
-        const id = typeof doc?.identifier === 'string' ? doc.identifier : '';
-        if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) continue;
-        const resolved = await resolveArchiveMp3File(id);
-        if (!resolved) continue;
+      for (const entry of resolvedList) {
+        if (!entry) continue;
+        const { doc, resolved } = entry;
         hits.push({
           source: 'archive',
-          id,
-          title: (typeof doc.title === 'string' ? doc.title : resolved.title || id).trim(),
+          id: doc.identifier,
+          title: (typeof doc.title === 'string' ? doc.title : resolved.title || doc.identifier).trim(),
           artist: (typeof doc.creator === 'string' ? doc.creator : resolved.creator || 'Internet Archive').trim(),
           durationSec: null,
-          pageUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+          pageUrl: `https://archive.org/details/${encodeURIComponent(doc.identifier)}`,
           fileName: resolved.file,
         });
         if (hits.length >= 3) break;
@@ -1780,52 +1777,22 @@ async function startServer() {
   };
 
   const searchSoundCloudTracks = async (query: string, limit = 5): Promise<AudioSearchHit[]> => {
-    const binary = resolveYtDlpBinary() || (await ensureYtDlpBinary());
-    if (!binary) return [];
-    const args = [
-      `scsearch${limit}:${query}`,
-      '--dump-single-json',
-      '--flat-playlist',
-      '--no-warnings',
-      '--quiet',
-      '--no-cache-dir',
-      '--socket-timeout', '8',
-    ];
-    return await new Promise<AudioSearchHit[]>((resolve) => {
-      const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
-      let out = '';
-      const timer = setTimeout(() => {
-        try { proc.kill(); } catch {}
-        resolve([]);
-      }, 12000);
-      proc.stdout?.on('data', (chunk: Buffer) => {
-        out += chunk.toString();
-      });
-      proc.on('error', () => {
-        clearTimeout(timer);
-        resolve([]);
-      });
-      proc.on('close', () => {
-        clearTimeout(timer);
-        try {
-          const parsed = JSON.parse(out);
-          const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
-          const hits: AudioSearchHit[] = entries
-            .filter((e: any) => e && e.id && e.title && !String(e.title).toLowerCase().includes('preview') && e.url)
-            .map((e: any) => ({
-              source: 'soundcloud' as const,
-              id: String(e.id),
-              title: String(e.title).trim(),
-              artist: String(e.uploader || e.channel || 'SoundCloud').trim(),
-              durationSec: typeof e.duration === 'number' ? Math.round(e.duration) : null,
-              pageUrl: String(e.url),
-            }));
-          resolve(hits);
-        } catch {
-          resolve([]);
-        }
-      });
-    });
+    try {
+      const parsed = await runYtDlpFlatJson(`scsearch${limit}:${query}`, { timeoutMs: 12_000 });
+      const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      return entries
+        .filter((e: any) => e && e.id && e.title && !String(e.title).toLowerCase().includes('preview') && e.url && isSafePublicUrl(String(e.url)))
+        .map((e: any) => ({
+          source: 'soundcloud' as const,
+          id: String(e.id),
+          title: String(e.title).trim(),
+          artist: String(e.uploader || e.channel || 'SoundCloud').trim(),
+          durationSec: typeof e.duration === 'number' ? Math.round(e.duration) : null,
+          pageUrl: isSafePublicUrl(String(e.url))!.toString(),
+        }));
+    } catch {
+      return [];
+    }
   };
 
   const streamSoundCloudAsMp3 = async (
@@ -1891,8 +1858,12 @@ async function startServer() {
       if (!rawQuery && !rawUrl && !trackId) {
         return res.status(400).json({ error: "Provide a title, query, or track ID." });
       }
-      if (proxyHeader && !isValidProxyUrl(proxyHeader)) {
-        return res.status(400).json({ error: "Invalid proxy URL format." });
+      if (proxyHeader) {
+        try {
+          await assertSafePublicProxyWithDns(proxyHeader);
+        } catch {
+          return res.status(400).json({ error: "Invalid proxy URL format." });
+        }
       }
 
       if (source === "audius" && trackId) {
@@ -1963,25 +1934,20 @@ async function startServer() {
 
       if (source === "soundcloud" && rawUrl) {
         const safeUrl = isSafePublicUrl(rawUrl);
-        if (
-          !safeUrl ||
-          !(
-            safeUrl.hostname.toLowerCase() === "soundcloud.com" ||
-            safeUrl.hostname.toLowerCase().endsWith(".soundcloud.com") ||
-            safeUrl.hostname.toLowerCase() === "on.soundcloud.com"
-          )
-        ) {
+        if (safeUrl && isSoundCloudHost(safeUrl.hostname)) {
+          await streamSoundCloudAsMp3(safeUrl.toString(), res, {
+            title: requestedName,
+            fileName: requestedName,
+            proxy: proxyHeader || undefined,
+            userAgent: uaHeader,
+            sourceLabel: "soundcloud",
+            format,
+          });
+          return;
+        }
+        if (!rawQuery) {
           return res.status(400).json({ error: "Invalid SoundCloud URL." });
         }
-        await streamSoundCloudAsMp3(safeUrl.toString(), res, {
-          title: requestedName,
-          fileName: requestedName,
-          proxy: proxyHeader || undefined,
-          userAgent: uaHeader,
-          sourceLabel: "soundcloud",
-          format,
-        });
-        return;
       }
 
       if (source === "auto" && rawUrl) {
@@ -1998,7 +1964,7 @@ async function startServer() {
             });
             return;
           }
-          if (h === "soundcloud.com" || h.endsWith(".soundcloud.com") || h === "on.soundcloud.com") {
+          if (isSoundCloudHost(h)) {
             await streamSoundCloudAsMp3(safeUrl.toString(), res, {
               title: requestedName,
               fileName: requestedName,
@@ -2008,14 +1974,7 @@ async function startServer() {
             });
             return;
           }
-          if (
-            h.includes("bandcamp.com") ||
-            h.includes("mixcloud.com") ||
-            h.includes("dailymotion.com") ||
-            h === "dai.ly" ||
-            h.includes("vimeo.com") ||
-            h.includes("jamendo.com")
-          ) {
+          if (isSupportedMediaHost(h)) {
             await streamSoundCloudAsMp3(safeUrl.toString(), res, {
               title: requestedName,
               fileName: requestedName,
@@ -2043,13 +2002,35 @@ async function startServer() {
       for (const src of order) {
         if (res.headersSent || res.destroyed) return;
 
-        if (src === "youtube" && rawUrl) {
-          const safeYtUrl = isSafePublicUrl(rawUrl);
-          if (!safeYtUrl) {
-            errors.push("YouTube: Invalid URL");
+        if (src === "youtube") {
+          let targetYtUrl = "";
+          if (rawUrl && /(?:youtube\.com|youtu\.be)/i.test(rawUrl)) {
+            const safeYtUrl = isSafePublicUrl(rawUrl);
+            if (!safeYtUrl) {
+              errors.push("YouTube: Invalid URL");
+              continue;
+            }
+            targetYtUrl = safeYtUrl.toString();
+          } else if (queries.length > 0) {
+            try {
+              const searchData = await runYtDlpFlatJson(`ytsearch1:${queries[0]}`, {
+                rawProxy: proxyHeader || undefined,
+                timeoutMs: 12_000,
+              });
+              const top = Array.isArray(searchData?.entries) ? searchData.entries[0] : undefined;
+              const candidateUrl = top?.url || (top?.id ? `https://www.youtube.com/watch?v=${top.id}` : "");
+              if (candidateUrl && isSafePublicUrl(String(candidateUrl))) {
+                targetYtUrl = String(candidateUrl);
+              }
+            } catch {}
+          }
+
+          if (!targetYtUrl) {
+            errors.push("YouTube: No matching video found");
             continue;
           }
-          const videoId = extractYouTubeVideoId(safeYtUrl.toString());
+
+          const videoId = extractYouTubeVideoId(targetYtUrl);
           const ytOpts: ExtractorOptions = {
             proxy: proxyHeader || undefined,
             cookie: cookieHeader || undefined,
@@ -2059,7 +2040,7 @@ async function startServer() {
             fileName: requestedName,
           };
           try {
-            await downloadWithYtDlpAsMp3(safeYtUrl.toString(), res, ytOpts);
+            await downloadWithYtDlpAsMp3(targetYtUrl, res, ytOpts);
             return;
           } catch (e: any) {
             if (res.headersSent || res.destroyed) return;
@@ -2173,8 +2154,79 @@ async function startServer() {
     }
   });
 
-  // Vite middleware for development
+  app.post("/api/contact", (req, res) => {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const email = typeof body.email === "string" ? body.email.trim() : "";
+    const subject = typeof body.subject === "string" ? body.subject.trim().slice(0, 120) : "General Inquiry";
+    const message = typeof body.message === "string" ? body.message.trim() : "";
+
+    if (!name || name.length > 120) {
+      return res.status(400).json({ error: "Please enter your name (max 120 characters)." });
+    }
+    if (!email || email.length > 180 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Please enter a valid email address." });
+    }
+    if (!message || message.length < 5 || message.length > 4000) {
+      return res.status(400).json({ error: "Please enter a message between 5 and 4,000 characters." });
+    }
+
+    const referenceId = `SD-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+    return res.json({
+      ok: true,
+      referenceId,
+      receivedAt: new Date().toISOString(),
+      subject: subject || "General Inquiry",
+    });
+  });
+
+  const resolveSiteBaseUrl = (req: express.Request): string => {
+    const envUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
+    const host = (req.get("host") || "localhost:3000").replace(/[^\w.:-]/g, "");
+    const proto = req.protocol === "https" ? "https" : "http";
+    return `${proto}://${host}`;
+  };
+
+  app.get("/robots.txt", (req, res) => {
+    const baseUrl = resolveSiteBaseUrl(req);
+    res.type("text/plain").setHeader("Cache-Control", "public, max-age=3600");
+    res.send([
+      "User-agent: *",
+      "Allow: /",
+      "Disallow: /api/",
+      `Sitemap: ${baseUrl}/sitemap.xml`,
+      "",
+    ].join("\n"));
+  });
+
+  app.get("/sitemap.xml", (req, res) => {
+    const baseUrl = resolveSiteBaseUrl(req);
+    const routes = [
+      { path: "/", priority: "1.0", changefreq: "weekly" },
+      { path: "/titles", priority: "0.9", changefreq: "weekly" },
+      { path: "/batch", priority: "0.9", changefreq: "weekly" },
+      { path: "/contact", priority: "0.5", changefreq: "monthly" },
+      { path: "/privacy", priority: "0.3", changefreq: "yearly" },
+      { path: "/terms", priority: "0.3", changefreq: "yearly" },
+    ];
+    const lastmod = new Date().toISOString().slice(0, 10);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${routes
+      .map(
+        (r) =>
+          `  <url>\n    <loc>${baseUrl}${r.path}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>${r.changefreq}</changefreq>\n    <priority>${r.priority}</priority>\n  </url>`
+      )
+      .join("\n")}\n</urlset>\n`;
+    res.type("application/xml").setHeader("Cache-Control", "public, max-age=3600").send(xml);
+  });
+
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "API route not found." });
+  });
+
+  // Vite middleware for development (dynamically imported so production builds stay clean)
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -2182,9 +2234,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    app.use(
+      "/assets",
+      express.static(path.join(distPath, "assets"), {
+        maxAge: "365d",
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: "1h",
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith("index.html")) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
     // Express 4 wildcard catch-all for SPA
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

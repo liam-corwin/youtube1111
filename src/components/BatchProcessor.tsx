@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Play, Download, Settings2 } from "lucide-react";
-import JSZip from "jszip";
 import toast from "react-hot-toast";
 import { AudioFormat, QueueItem } from "../types";
-import { extractYouTubeVideoId, isValidYouTubeInputUrl, isYouTubeCollectionUrl } from "../lib/utils";
+import { extractYouTubeVideoId, isValidYouTubeInputUrl, isYouTubeCollectionUrl, safeLocalStorageGet, sanitizeFileNamePart, triggerBlobDownload } from "../lib/utils";
 import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
 import { QueueItemCard } from "./QueueItemCard";
@@ -23,6 +22,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
   const [zipBlob, setZipBlob] = useState<Blob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const blobUrlsRef = useRef<string[]>([]);
+  const isMountedRef = useRef(true);
 
   const revokeAllBlobUrls = () => {
     for (const u of blobUrlsRef.current) {
@@ -32,14 +32,16 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       revokeAllBlobUrls();
     };
   }, []);
 
-  // Parse input text into a list of valid video or playlist URLs
+  // Parse input text into a deduplicated list of valid video, playlist, or channel URLs
   const rawLines = inputText.split("\n").map(l => l.trim()).filter(Boolean);
-  const validUrls = rawLines.filter(isValidYouTubeInputUrl);
+  const validUrls = Array.from(new Set(rawLines.filter(isValidYouTubeInputUrl)));
   const tooMany = validUrls.length > 100;
 
   const handleStart = async () => {
@@ -129,13 +131,17 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
 
     setQueue(initialQueue);
 
+    const { default: JSZip } = await import("jszip");
+    if (!isMountedRef.current) return;
     const zip = new JSZip();
     const usedFileNames = new Set<string>();
 
     // Process each item (simulating high-speed batch with concurrency of 3)
     const processItem = async (item: QueueItem, index: number): Promise<boolean> => {
       const updateItem = (updates: Partial<QueueItem>) => {
+        if (!isMountedRef.current) return;
         setQueue(q => {
+          if (!q[index]) return q;
           const newQ = [...q];
           newQ[index] = { ...newQ[index], ...updates };
           return newQ;
@@ -143,7 +149,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
       };
 
       try {
-        const ytCookies = localStorage.getItem("yt_cookies") || "";
+        const ytCookies = safeLocalStorageGet("yt_cookies");
         const activeUA = getActiveUserAgent();
 
         const ytProxy = getProxy();
@@ -155,7 +161,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
           headers['x-youtube-proxy'] = ytProxy;
         }
 
-        // 1. Fetch Metadata (reuse pre-seeded title when available)
+        // 1. Fetch Metadata (preserve pre-seeded playlist/channel title if metadata falls back to a placeholder)
         updateItem({ status: "fetching_metadata", progress: 15 });
         let metadata: any = {};
         try {
@@ -167,13 +173,27 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
           // Best-effort metadata fetch
         }
 
-        const resolvedTitle = metadata.title || item.metadata?.title || `YouTube Video ${item.videoId || "Unknown"}`;
+        const rawMetaTitle = typeof metadata?.title === "string" ? metadata.title.trim() : "";
+        const isPlaceholderMetaTitle =
+          !rawMetaTitle ||
+          rawMetaTitle === "Audio Track" ||
+          /^YouTube Video [0-9A-Za-z_-]{11}$/.test(rawMetaTitle);
+        const resolvedTitle = !isPlaceholderMetaTitle
+          ? rawMetaTitle
+          : (item.metadata?.title || rawMetaTitle || `YouTube Video ${item.videoId || "Unknown"}`);
+
+        const rawMetaAuthor = typeof metadata?.author_name === "string" ? metadata.author_name.trim() : "";
+        const resolvedAuthor =
+          rawMetaAuthor && rawMetaAuthor !== "YouTube"
+            ? rawMetaAuthor
+            : (item.metadata?.author || rawMetaAuthor || "Unknown Channel");
+
         updateItem({
           progress: 35,
           status: "converting",
           metadata: {
             title: resolvedTitle,
-            author: metadata.author_name || item.metadata?.author || "Unknown Channel",
+            author: resolvedAuthor,
             thumbnail: metadata.thumbnail_url || item.metadata?.thumbnail || (item.videoId ? `https://img.youtube.com/vi/${item.videoId}/hqdefault.jpg` : ""),
           },
         });
@@ -197,8 +217,8 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
                 cookie: ytCookies || undefined,
                 userAgent: attemptUA || undefined,
                 useAlternativeMethod: useAlt,
-                title: metadata.title || undefined,
-                artist: metadata.author_name || undefined,
+                title: resolvedTitle || undefined,
+                artist: resolvedAuthor !== "Unknown Channel" ? resolvedAuthor : undefined,
                 format,
               }),
             });
@@ -232,14 +252,12 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               markProxyFailed(attemptProxy);
             }
 
-            const nextProxy = getProxy(attemptProxy);
-            const hasDifferentProxy = Boolean(nextProxy && nextProxy !== attemptProxy);
             const retryable =
               errMsg.includes("bot detection") ||
               errMsg.includes("Proxy error") ||
               errMsg.includes("timed out") ||
               errMsg.includes("empty data");
-            if (!useAlt && hasDifferentProxy && retryable) {
+            if (!useAlt && retryable) {
               return await performDownload(true);
             }
             throw new Error(errMsg);
@@ -276,14 +294,8 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
         updateItem({ status: "tagging", progress: 95 });
 
         // 3. Package into ZIP and keep object URL for instant preview & single download
-        const safeTitle = (metadata.title || item.videoId || "audio")
-          .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-        const safeAuthor = (metadata.author_name || "")
-          .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
-          .replace(/\s+/g, " ")
-          .trim();
+        const safeTitle = sanitizeFileNamePart(resolvedTitle || item.videoId || "audio", "audio");
+        const safeAuthor = sanitizeFileNamePart(resolvedAuthor && resolvedAuthor !== "Unknown Channel" ? resolvedAuthor : "");
         const baseName = safeAuthor ? `${safeAuthor} - ${safeTitle}` : safeTitle;
         let fileName = `${baseName || "audio"}.mp3`;
         let suffix = 2;
@@ -315,7 +327,7 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
     let errorCount = 0;
     
     const executeNext = async (): Promise<void> => {
-      if (i >= initialQueue.length) return;
+      if (!isMountedRef.current || i >= initialQueue.length) return;
       const index = i++;
       try {
         const success = await processItem(initialQueue[index], index);
@@ -336,12 +348,14 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
 
     // Generate ZIP
     try {
+      if (!isMountedRef.current) return;
       if (successCount > 0) {
         const content = await zip.generateAsync({ type: "blob" });
+        if (!isMountedRef.current) return;
         setZipBlob(content);
       }
       setIsDone(true);
-      
+
       if (successCount > 0 && errorCount === 0) {
         toast.success(`Successfully processed ${successCount} files`);
       } else if (successCount > 0 && errorCount > 0) {
@@ -349,28 +363,28 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
       } else if (successCount === 0 && errorCount > 0) {
         toast.error(`Failed to process all ${errorCount} files`);
       }
-    } catch (err) {
-      setError("Failed to generate ZIP package.");
-      toast.error("Failed to generate ZIP package.");
+    } catch {
+      if (isMountedRef.current) {
+        setError("Failed to generate ZIP package.");
+        toast.error("Failed to generate ZIP package.");
+      }
     } finally {
-      setIsProcessing(false);
+      if (isMountedRef.current) {
+        setIsProcessing(false);
+      }
     }
   };
 
   const handleDownload = () => {
     if (!zipBlob) return;
-    const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sounddock-batch-${Date.now()}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(zipBlob, `sounddock-batch-${Date.now()}.zip`);
   };
 
   const completedCount = queue.filter(q => q.status === "completed").length;
   const errorCount = queue.filter(q => q.status === "error").length;
+  const hasBotOrNetworkBlock = queue.some(
+    q => q.status === "error" && /bot|proxy|timed out|blocking|cookie/i.test(q.error || "")
+  );
   const activeItems = queue.filter(q => ["fetching_metadata", "converting", "tagging"].includes(q.status));
   const waitingCount = queue.filter(q => q.status === "idle").length;
 
@@ -381,9 +395,9 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
         <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl flex flex-col p-6">
           <div className="flex justify-between items-center mb-4">
             <div className="flex items-baseline gap-2.5">
-              <h2 className="font-display font-semibold text-base text-[#14181F] dark:text-white">
+              <h1 className="font-display font-semibold text-base text-[#14181F] dark:text-white">
                 Link Queue
-              </h2>
+              </h1>
               <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
                 {validUrls.length} / 100 valid
               </span>
@@ -527,14 +541,24 @@ export function BatchProcessor({ inputText, setInputText, onOpenSettings }: Batc
               </div>
             )}
 
+            {error && (
+              <div className="mx-6 mt-5 p-3 bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg text-xs text-red-700 dark:text-red-300 font-medium">
+                {error}
+              </div>
+            )}
+
             {errorCount > 0 && (
               <div className="mx-6 mt-5 p-4 bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-red-800 dark:text-red-300">
-                    Some tracks were blocked by YouTube from this server IP.
+                    {hasBotOrNetworkBlock
+                      ? "Some tracks were blocked by YouTube from this server IP."
+                      : `${errorCount} track${errorCount === 1 ? "" : "s"} failed to convert.`}
                   </p>
                   <p className="text-xs text-red-700/90 dark:text-red-400">
-                    Upload your exported cookies.txt or add a working proxy in Settings to bypass verification checks.
+                    {hasBotOrNetworkBlock
+                      ? "Upload your exported cookies.txt or add a working proxy in Settings to bypass verification checks."
+                      : "Check the failed item details below or configure cookies/proxies in Settings before retrying."}
                   </p>
                 </div>
                 {onOpenSettings && (

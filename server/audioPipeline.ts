@@ -2,11 +2,12 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import vm from "vm";
+import net from "net";
+import dns from "dns/promises";
 import crypto from "crypto";
 import { spawn, execFileSync, type ChildProcess } from "child_process";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { once } from "events";
 import type express from "express";
 import nodeFetch from "node-fetch";
 import ytDl from "youtube-dl-exec";
@@ -104,13 +105,97 @@ export function normalizeProxyUrl(proxyUrl: string): string {
   return trimmed.includes("://") ? trimmed : `http://${trimmed}`;
 }
 
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
+  const ver = net.isIP(clean);
+  if (ver === 4) {
+    const parts = clean.split(".").map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 10) return true; // 10.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    if (a === 127) return true; // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+    if (a === 198 && b === 51 && parts[2] === 100) return true; // TEST-NET-2
+    if (a === 203 && b === 0 && parts[2] === 113) return true; // TEST-NET-3
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  if (ver === 6) {
+    if (clean === "::" || clean === "::1") return true;
+    if (clean.startsWith("fc") || clean.startsWith("fd")) return true; // Unique local
+    if (clean.startsWith("fe8") || clean.startsWith("fe9") || clean.startsWith("fea") || clean.startsWith("feb")) return true; // Link-local fe80::/10
+    if (clean.startsWith("ff")) return true; // Multicast
+    if (clean.startsWith("::ffff:")) {
+      const mapped = clean.slice("::ffff:".length);
+      if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
+      const hexMatch = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (hexMatch) {
+        const hi = parseInt(hexMatch[1], 16);
+        const lo = parseInt(hexMatch[2], 16);
+        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        return isPrivateOrReservedIp(ipv4);
+      }
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isRestrictedHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+    return true;
+  }
+  if (net.isIP(host)) {
+    return isPrivateOrReservedIp(host);
+  }
+  return false;
+}
+
 export function isValidProxyUrl(proxyUrl: string): boolean {
   try {
     const parsed = new URL(normalizeProxyUrl(proxyUrl));
-    return ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol) && Boolean(parsed.hostname);
+    if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol) || !parsed.hostname) return false;
+    if (isRestrictedHostname(parsed.hostname)) return false;
+    if (parsed.port) {
+      const portNum = Number(parsed.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+export async function assertSafePublicProxyWithDns(proxyUrl: string): Promise<string> {
+  if (!isValidProxyUrl(proxyUrl)) {
+    throw new Error("Invalid or restricted proxy URL format");
+  }
+  const normalized = normalizeProxyUrl(proxyUrl);
+  const parsed = new URL(normalized);
+  const cleanHost = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!net.isIP(cleanHost)) {
+    try {
+      const records = await dns.lookup(cleanHost, { all: true });
+      if (records.some((r) => isPrivateOrReservedIp(r.address))) {
+        throw new Error("Invalid or restricted proxy URL format");
+      }
+    } catch (err: any) {
+      if (err?.message === "Invalid or restricted proxy URL format") throw err;
+    }
+  }
+  return normalized;
+}
+
+export function sanitizeHeaderValue(raw: string, maxLen = 512): string {
+  return (raw || "").replace(/[\r\n\0]+/g, " ").trim().slice(0, maxLen);
 }
 
 export function createAgent(proxyUrl: string) {
@@ -134,27 +219,98 @@ export function isSafePublicUrl(rawUrl: string): URL | null {
     const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     const parsed = new URL(candidate);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
-      return null;
-    }
-    if (host === "0.0.0.0" || host === "::1" || host === "[::1]") return null;
-    if (host.startsWith("[fc") || host.startsWith("[fd") || host.startsWith("[fe80")) return null;
-    if (host.startsWith("[::ffff:127.") || host.startsWith("[::ffff:10.") || host.startsWith("[::ffff:192.168.") || host.startsWith("[::ffff:169.254.")) {
-      return null;
-    }
-    if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
-      return null;
-    }
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return null;
+    if (isRestrictedHostname(parsed.hostname)) return null;
     return parsed;
   } catch {
     return null;
   }
 }
 
+export async function assertSafePublicUrlWithDns(rawUrl: string): Promise<URL> {
+  const parsed = isSafePublicUrl(rawUrl);
+  if (!parsed) {
+    throw new Error("Invalid or restricted audio URL.");
+  }
+  const cleanHost = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!net.isIP(cleanHost)) {
+    try {
+      const records = await dns.lookup(cleanHost, { all: true });
+      if (records.some((r) => isPrivateOrReservedIp(r.address))) {
+        throw new Error("Invalid or restricted audio URL.");
+      }
+    } catch (err: any) {
+      if (err?.message === "Invalid or restricted audio URL.") throw err;
+    }
+  }
+  return parsed;
+}
+
+export function isYouTubeHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "youtube.com" ||
+    host.endsWith(".youtube.com") ||
+    host === "youtube-nocookie.com" ||
+    host.endsWith(".youtube-nocookie.com") ||
+    host === "youtu.be"
+  );
+}
+
+export function isSoundCloudHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "soundcloud.com" || host.endsWith(".soundcloud.com") || host === "on.soundcloud.com";
+}
+
+export function isDirectAudioPath(pathname: string): boolean {
+  return /\.(mp3|m4a|aac|wav|ogg|opus|flac|webm)$/i.test(pathname);
+}
+
+export function isSupportedMediaHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host.includes("bandcamp.com") ||
+    host.includes("mixcloud.com") ||
+    host.includes("dailymotion.com") ||
+    host === "dai.ly" ||
+    host.includes("vimeo.com") ||
+    host.includes("jamendo.com")
+  );
+}
+
+export function normalizeYouTubeInputUrl(raw: string): URL | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^@[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(trimmed)
+    ? `https://www.youtube.com/${trimmed}`
+    : trimmed.startsWith("http://") || trimmed.startsWith("https://")
+      ? trimmed
+      : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    return isYouTubeHost(parsed.hostname) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractYouTubeVideoId(url: string): string | null {
-  const match = url.match(/(?:v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([0-9A-Za-z_-]{11})/);
+  try {
+    const trimmed = url.trim();
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "youtu.be") {
+      const seg = parsed.pathname.replace(/^\/+/, "").split("/")[0];
+      if (/^[0-9A-Za-z_-]{11}$/.test(seg)) return seg;
+    }
+    if (isYouTubeHost(host)) {
+      const vParam = parsed.searchParams.get("v");
+      if (vParam && /^[0-9A-Za-z_-]{11}$/.test(vParam)) return vParam;
+      const pathMatch = parsed.pathname.match(/\/(?:shorts|embed|live|v)\/([0-9A-Za-z_-]{11})/);
+      if (pathMatch) return pathMatch[1];
+    }
+  } catch {}
+  const match = url.match(/(?:[?&]v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/|\/v\/)([0-9A-Za-z_-]{11})/);
   return match ? match[1] : null;
 }
 
@@ -558,7 +714,7 @@ function appendBounded(current: string, chunk: Buffer | string): string {
   return next.slice(next.length - MAX_STDERR_BYTES);
 }
 
-function terminateProcess(proc: ChildProcess | null): void {
+export function terminateProcess(proc: ChildProcess | null): void {
   if (!proc || proc.killed || proc.exitCode !== null) return;
   try {
     proc.kill("SIGTERM");
@@ -634,11 +790,23 @@ function setMp3Headers(
   meta: { fileName: string; source: string; title?: string }
 ): void {
   if (res.headersSent || res.destroyed) return;
-  const safeName = safeMp3FileName(meta.fileName).replace(/"/g, "");
+  const safeName = safeMp3FileName(meta.fileName).replace(/["\r\n]/g, "");
+  const asciiFallbackRaw = safeName
+    .replace(/[^\x20-\x7e]/g, "_")
+    .replace(/[_ ]+/g, " ")
+    .trim();
+  const asciiFallback = asciiFallbackRaw && asciiFallbackRaw !== ".mp3"
+    ? (asciiFallbackRaw.toLowerCase().endsWith(".mp3") ? asciiFallbackRaw : `${asciiFallbackRaw}.mp3`)
+    : "audio.mp3";
+  const safeSource = (meta.source || "audio").replace(/[^\x20-\x7e]/g, "").slice(0, 64) || "audio";
+
   res.setHeader("Content-Type", "audio/mpeg");
-  res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+  );
   res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Audio-Source", meta.source);
+  res.setHeader("X-Audio-Source", safeSource);
   if (meta.title) {
     res.setHeader("X-Audio-Title", encodeHeaderValue(meta.title));
   }
@@ -693,10 +861,13 @@ export async function streamToMp3Response(
   const bitrate = getBitrateForFormat(meta.format);
 
   let aborted = false;
+  let headersFlushed = false;
   let bytesWritten = 0;
+  let preHeaderChunks: Buffer[] = [];
   let ffProc: ChildProcess | null = null;
   let ffStderr = "";
   let ffExitCode: number | null = null;
+  let ffExited = false;
   let idleTimer: NodeJS.Timeout | null = null;
   let timedOut = false;
 
@@ -720,11 +891,22 @@ export async function streamToMp3Response(
 
   const emitToResponse = async (buf: Buffer) => {
     if (aborted || res.destroyed || buf.length === 0) return;
-    if (bytesWritten === 0) {
-      setMp3Headers(res, { fileName: meta.fileName, source: meta.source, title: meta.title });
-    }
     bytesWritten += buf.length;
     resetIdleTimer();
+
+    if (!headersFlushed) {
+      preHeaderChunks.push(buf);
+      if (bytesWritten < MIN_VALID_AUDIO_BYTES) {
+        return;
+      }
+      headersFlushed = true;
+      setMp3Headers(res, { fileName: meta.fileName, source: meta.source, title: meta.title });
+      const combined = Buffer.concat(preHeaderChunks);
+      preHeaderChunks = [];
+      await writeChunkWithBackpressure(res, combined, () => aborted || res.destroyed);
+      return;
+    }
+
     await writeChunkWithBackpressure(res, buf, () => aborted || res.destroyed);
   };
 
@@ -759,22 +941,35 @@ export async function streamToMp3Response(
       })();
 
       ffExitPromise = new Promise<void>((resolve, reject) => {
-        ffProc!.on("error", reject);
+        ffProc!.on("error", (err) => {
+          ffExited = true;
+          reject(err);
+        });
         ffProc!.on("close", (code) => {
           ffExitCode = code;
+          ffExited = true;
           resolve();
         });
       });
     }
 
+    const shouldStopInput = () =>
+      aborted ||
+      res.destroyed ||
+      (ffProc !== null && (ffExited || Boolean(ffProc.stdin?.destroyed) || Boolean(ffProc.stdin?.writableEnded)));
+
     const pushInputChunk = async (chunk: any) => {
-      if (aborted || res.destroyed) return;
+      if (shouldStopInput()) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (buf.length === 0) return;
       resetIdleTimer();
-      if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed) {
-        await writeChunkWithBackpressure(ffProc.stdin, buf, () => aborted || res.destroyed || Boolean(ffProc?.stdin?.destroyed));
-      } else {
+      if (ffProc && ffProc.stdin && !ffProc.stdin.destroyed && !ffProc.stdin.writableEnded) {
+        await writeChunkWithBackpressure(
+          ffProc.stdin,
+          buf,
+          () => aborted || res.destroyed || ffExited || Boolean(ffProc?.stdin?.destroyed)
+        );
+      } else if (!ffProc) {
         await emitToResponse(buf);
       }
     };
@@ -782,20 +977,20 @@ export async function streamToMp3Response(
     if (input && typeof input.getReader === "function") {
       const reader = input.getReader();
       try {
-        while (!aborted && !res.destroyed) {
+        while (!shouldStopInput()) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value) await pushInputChunk(value);
         }
       } finally {
         try {
-          if (aborted) await reader.cancel();
+          if (aborted || ffExited) await reader.cancel();
         } catch {}
         try { reader.releaseLock(); } catch {}
       }
     } else if (input && typeof input[Symbol.asyncIterator] === "function") {
       for await (const chunk of input) {
-        if (aborted || res.destroyed) break;
+        if (shouldStopInput()) break;
         await pushInputChunk(chunk);
       }
     } else {
@@ -822,6 +1017,7 @@ export async function streamToMp3Response(
     }
     return bytesWritten;
   } finally {
+    preHeaderChunks = [];
     if (idleTimer) clearTimeout(idleTimer);
     res.off("close", onClientClose);
     terminateProcess(ffProc);
@@ -847,7 +1043,9 @@ async function transcodeFileToMp3Response(
 
   const bitrate = getBitrateForFormat(meta.format);
   let aborted = false;
+  let headersFlushed = false;
   let bytesWritten = 0;
+  let preHeaderChunks: Buffer[] = [];
   let stderrOut = "";
   let ffProc: ChildProcess | null = null;
   let idleTimer: NodeJS.Timeout | null = null;
@@ -889,11 +1087,20 @@ async function transcodeFileToMp3Response(
         if (aborted || res.destroyed) break;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (buf.length === 0) continue;
-        if (bytesWritten === 0) {
-          setMp3Headers(res, { fileName: meta.fileName, source: meta.source, title: meta.title });
-        }
         bytesWritten += buf.length;
         resetIdleTimer();
+
+        if (!headersFlushed) {
+          preHeaderChunks.push(buf);
+          if (bytesWritten < MIN_VALID_AUDIO_BYTES) continue;
+          headersFlushed = true;
+          setMp3Headers(res, { fileName: meta.fileName, source: meta.source, title: meta.title });
+          const combined = Buffer.concat(preHeaderChunks);
+          preHeaderChunks = [];
+          await writeChunkWithBackpressure(res, combined, () => aborted || res.destroyed);
+          continue;
+        }
+
         await writeChunkWithBackpressure(res, buf, () => aborted || res.destroyed);
       }
     }
@@ -910,6 +1117,7 @@ async function transcodeFileToMp3Response(
     }
     return bytesWritten;
   } finally {
+    preHeaderChunks = [];
     if (idleTimer) clearTimeout(idleTimer);
     res.off("close", onClose);
     terminateProcess(ffProc);
@@ -930,32 +1138,51 @@ export async function streamHttpUrlAsMp3(
     agent?: any;
   }
 ): Promise<void> {
-  const safe = isSafePublicUrl(targetUrl);
-  if (!safe) {
-    throw new Error("Invalid or restricted audio URL.");
-  }
-
+  let currentUrl = (await assertSafePublicUrlWithDns(targetUrl)).toString();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15_000);
+
   try {
-    const upstream = await nodeFetch(safe.toString(), {
-      headers: { "User-Agent": getRandomUserAgent() },
-      agent: meta.agent,
-      signal: ctrl.signal,
-    } as any);
+    let upstream: any = null;
+    for (let hops = 0; hops < 5; hops++) {
+      const attemptRes = await nodeFetch(currentUrl, {
+        headers: { "User-Agent": getRandomUserAgent() },
+        agent: meta.agent,
+        redirect: "manual",
+        signal: ctrl.signal,
+      } as any);
+
+      if (attemptRes.status >= 300 && attemptRes.status < 400) {
+        const location = attemptRes.headers.get("location");
+        try { attemptRes.body?.destroy?.(); } catch {}
+        if (!location) {
+          throw new Error(`Upstream redirect missing Location (HTTP ${attemptRes.status})`);
+        }
+        const resolvedRedirect = new URL(location, currentUrl).toString();
+        currentUrl = (await assertSafePublicUrlWithDns(resolvedRedirect)).toString();
+        continue;
+      }
+
+      upstream = attemptRes;
+      break;
+    }
     clearTimeout(timer);
 
+    if (!upstream) {
+      throw new Error("Too many redirects while fetching audio.");
+    }
     if (!upstream.ok || !upstream.body) {
       throw new Error(`Upstream audio returned HTTP ${upstream.status}`);
     }
 
+    const finalParsed = new URL(currentUrl);
     const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
     if (contentType.includes("text/html") || contentType.includes("application/json")) {
       throw new Error(`Upstream returned non-audio content (${contentType})`);
     }
 
     const isMp3Content = contentType.includes("audio/mpeg") || contentType.includes("audio/mp3");
-    const isMp3Ext = /\.mp3(?:$|\?)/i.test(safe.pathname + safe.search);
+    const isMp3Ext = /\.mp3(?:$|\?)/i.test(finalParsed.pathname + finalParsed.search);
     // Pass existing MP3 straight through unless the user specifically asked for a lower bitrate transcode
     const wantsTranscode = meta.format === "mp3_low";
     const passthroughMp3 = (isMp3Content || (isMp3Ext && !contentType.includes("mp4") && !contentType.includes("webm"))) && !wantsTranscode;
@@ -996,6 +1223,7 @@ function buildYtDlpArgs(
   cookieInfo: { filePath: string | null; cookieHeader: string | null },
   preferYouTubeHeaders: boolean
 ): string[] {
+  const cleanUA = sanitizeHeaderValue(opts.userAgent || getRandomUserAgent(), 300);
   const args = [
     "--format", "bestaudio[ext=webm]/bestaudio[acodec=opus]/bestaudio/best",
     "--output", outputTarget,
@@ -1003,11 +1231,10 @@ function buildYtDlpArgs(
     "--quiet",
     "--no-warnings",
     "--no-cache-dir",
-    "--no-check-certificates",
     "--geo-bypass",
     "--socket-timeout", opts.proxy ? "10" : "15",
     "--retries", opts.proxy ? "1" : "2",
-    "--user-agent", opts.userAgent,
+    "--user-agent", cleanUA,
   ];
 
   if (preferYouTubeHeaders) {
@@ -1026,7 +1253,10 @@ function buildYtDlpArgs(
   if (cookieInfo.filePath) {
     args.push("--cookies", cookieInfo.filePath);
   } else if (cookieInfo.cookieHeader) {
-    args.push("--add-header", `Cookie:${cookieInfo.cookieHeader}`);
+    const cleanCookie = sanitizeHeaderValue(cookieInfo.cookieHeader, 8192);
+    if (cleanCookie) {
+      args.push("--add-header", `Cookie:${cleanCookie}`);
+    }
   }
 
   // Always terminate options before passing the URL
@@ -1043,7 +1273,7 @@ async function runYtDlpToTempFile(
 ): Promise<string> {
   const tempPath = createTempMediaPath("partaudio");
   const args = buildYtDlpArgs(url, opts, tempPath, cookieInfo, preferYouTubeHeaders);
-  args.push("--max-filesize", String(MAX_TEMP_MEDIA_BYTES));
+  args.push("--no-part", "--max-filesize", String(MAX_TEMP_MEDIA_BYTES));
 
   await new Promise<void>((resolve, reject) => {
     const proc = spawn(binary, args, { shell: false, stdio: ["ignore", "ignore", "pipe"] });
@@ -1088,9 +1318,12 @@ export async function downloadWithYtDlpAsMp3(
     throw new Error("yt-dlp binary not found (ENOENT)");
   }
 
-  const parsedUrl = isSafePublicUrl(url);
+  const parsedUrl = await assertSafePublicUrlWithDns(url).catch(() => null);
   if (!parsedUrl) {
     throw new Error("Invalid or restricted URL.");
+  }
+  if (opts.proxy) {
+    await assertSafePublicProxyWithDns(opts.proxy);
   }
 
   const host = parsedUrl.hostname.toLowerCase();
@@ -1199,10 +1432,11 @@ function createProxyFetch(proxyUrl?: string, defaultUserAgent?: string, cookie?:
     copyHeaders(init.headers);
 
     if (defaultUserAgent && !Object.keys(headersObj).some((k) => k.toLowerCase() === "user-agent")) {
-      headersObj["User-Agent"] = defaultUserAgent;
+      headersObj["User-Agent"] = sanitizeHeaderValue(defaultUserAgent, 300);
     }
     if (cookie && !Object.keys(headersObj).some((k) => k.toLowerCase() === "cookie")) {
-      headersObj["Cookie"] = cookie;
+      const cleanCookie = sanitizeHeaderValue(cookie, 8192);
+      if (cleanCookie) headersObj["Cookie"] = cleanCookie;
     }
 
     let body: any = undefined;
@@ -1309,11 +1543,12 @@ export async function downloadWithInnertubeAsMp3(
           const timer = setTimeout(() => ctrl.abort(), 12_000);
           try {
             const directHeaders: Record<string, string> = {
-              "User-Agent": opts.userAgent,
+              "User-Agent": sanitizeHeaderValue(opts.userAgent, 300),
               "Accept-Language": "en-US,en;q=0.9",
               "Referer": "https://www.youtube.com/",
             };
-            if (cookieHeaderValue) directHeaders["Cookie"] = cookieHeaderValue;
+            const cleanDirectCookie = cookieHeaderValue ? sanitizeHeaderValue(cookieHeaderValue, 8192) : "";
+            if (cleanDirectCookie) directHeaders["Cookie"] = cleanDirectCookie;
             const directRes = await nodeFetch(format.url, {
               headers: directHeaders,
               agent,
@@ -1382,11 +1617,12 @@ export async function downloadWithYtdlCoreAsMp3(
 ): Promise<void> {
   console.log(`[ytdl-core] Downloading ${url} via ${opts.proxy ? normalizeProxyUrl(opts.proxy) : "Direct"}`);
   const headers: Record<string, string> = {
-    "User-Agent": opts.userAgent,
+    "User-Agent": sanitizeHeaderValue(opts.userAgent, 300),
     "Accept-Language": "en-US,en;q=0.9",
   };
   const cookieHeaderValue = extractCookieHeader(opts.cookie);
-  if (cookieHeaderValue) headers["Cookie"] = cookieHeaderValue;
+  const cleanCookie = cookieHeaderValue ? sanitizeHeaderValue(cookieHeaderValue, 8192) : "";
+  if (cleanCookie) headers["Cookie"] = cleanCookie;
 
   let agent: any = undefined;
   if (opts.proxy) {

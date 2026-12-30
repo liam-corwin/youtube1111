@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Clock, Trash2 } from 'lucide-react';
 import { HistoryItem } from '../types';
+import { safeLocalStorageGet, safeLocalStorageRemove } from '../lib/utils';
 
 export function HistoryView() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
 
   useEffect(() => {
     try {
-      const savedHistory = JSON.parse(localStorage.getItem("yt_history") || "[]");
+      const savedHistory = JSON.parse(safeLocalStorageGet("yt_history", "[]"));
       setHistory(Array.isArray(savedHistory) ? savedHistory : []);
     } catch {
       setHistory([]);
@@ -15,19 +16,20 @@ export function HistoryView() {
   }, []);
 
   const clearHistory = () => {
-    localStorage.removeItem("yt_history");
+    safeLocalStorageRemove("yt_history");
     setHistory([]);
   };
 
   return (
     <div className="max-w-4xl mx-auto">
       <div className="flex items-center justify-between mb-6">
-        <h2 className="font-display text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+        <h1 className="font-display text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
           <Clock className="w-5 h-5 text-[#E04F26]" />
           Extraction History
-        </h2>
+        </h1>
         {history.length > 0 && (
           <button
+            type="button"
             onClick={clearHistory}
             className="text-xs font-semibold uppercase tracking-wider text-red-600 dark:text-red-400 hover:text-red-700 flex items-center gap-1.5"
           >

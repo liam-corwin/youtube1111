@@ -1,5 +1,4 @@
-import { useMemo, useState } from "react";
-import JSZip from "jszip";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Copy,
@@ -17,6 +16,7 @@ import {
 import toast from "react-hot-toast";
 import { getProxy, markProxyFailed } from "../lib/proxy";
 import { getActiveUserAgent } from "../lib/userAgents";
+import { escapeCsvCell, formatAsMp3Filename, safeCopyToClipboard, safeExternalHttpUrl, safeLocalStorageGet, triggerBlobDownload } from "../lib/utils";
 
 type ItemSourceType =
   | "video"
@@ -106,17 +106,6 @@ function classifyInputLine(raw: string): ItemSourceType | "invalid" {
   }
 }
 
-function formatAsMp3Filename(title: string): string {
-  const cleaned = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim();
-  const base = cleaned || "audio";
-  return base.toLowerCase().endsWith(".mp3") ? base : `${base}.mp3`;
-}
-
-function escapeCsvCell(value: string): string {
-  const safe = value.replace(/"/g, '""');
-  return `"${safe}"`;
-}
-
 function formatDuration(sec: number | null): string {
   if (!sec || sec <= 0) return "";
   const mins = Math.floor(sec / 60);
@@ -147,6 +136,25 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
   const [searchTarget, setSearchTarget] = useState<ExtractedTitleItem | null>(null);
   const [isSearchingSources, setIsSearchingSources] = useState(false);
   const [sourceHits, setSourceHits] = useState<AudioSearchHit[]>([]);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!searchTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSearchTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [searchTarget]);
 
   const parsedInputStats = useMemo(() => {
     const lines = inputText
@@ -214,24 +222,17 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
   const formatDisplayTitle = (title: string) =>
     appendMp3 ? formatAsMp3Filename(title) : title;
 
-  const copyText = (text: string, id: string, successLabel: string) => {
-    navigator.clipboard.writeText(text);
+  const copyText = async (text: string, id: string, successLabel: string) => {
+    const ok = await safeCopyToClipboard(text);
+    if (!ok) {
+      toast.error("Clipboard copy is blocked by this browser context.");
+      return;
+    }
     setCopiedId(id);
     toast.success(successLabel);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setCopiedId((prev) => (prev === id ? null : prev));
     }, 1800);
-  };
-
-  const triggerBlobDownload = (blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
   };
 
   const fetchMp3Blob = async (payload: {
@@ -242,7 +243,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     trackFile?: string;
     fileName: string;
   }): Promise<{ blob: Blob; source: string; matchedTitle: string }> => {
-    const ytCookies = localStorage.getItem("yt_cookies") || "";
+    const ytCookies = safeLocalStorageGet("yt_cookies");
     const activeUA = getActiveUserAgent();
     const activeProxy = getProxy();
 
@@ -278,7 +279,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     }
 
     const blob = await res.blob();
-    if (blob.size < 5000) {
+    if (blob.size < 1024) {
       throw new Error("Fetched MP3 file was empty.");
     }
 
@@ -304,17 +305,28 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     return "auto";
   };
 
+  const resolveItemFetchUrl = (item: ExtractedTitleItem, targetSource: AudioSourceOption): string | undefined => {
+    if (!item.url) return undefined;
+    if (targetSource === "auto") return item.url;
+    if (targetSource === "youtube" && (item.sourceType === "video" || item.sourceType === "playlist" || item.sourceType === "channel")) {
+      return item.url;
+    }
+    if (targetSource === item.sourceType) return item.url;
+    return undefined;
+  };
+
   const handleDirectFetchMp3 = async (item: ExtractedTitleItem) => {
     setFetchingId(item.id);
     const toastId = `mp3-${item.id}`;
     toast.loading(`Fetching MP3 for "${item.title.slice(0, 40)}"...`, { id: toastId });
     try {
+      const resolvedSource = resolveItemFetchSource(item);
       const { blob, source } = await fetchMp3Blob({
         query: item.title,
-        url: item.url || undefined,
-        source: resolveItemFetchSource(item),
-        trackId: item.trackId,
-        trackFile: item.trackFile,
+        url: resolveItemFetchUrl(item, resolvedSource),
+        source: resolvedSource,
+        trackId: resolvedSource === item.sourceType || resolvedSource === "auto" ? item.trackId : undefined,
+        trackFile: resolvedSource === item.sourceType || resolvedSource === "auto" ? item.trackFile : undefined,
         fileName: item.title,
       });
       triggerBlobDownload(blob, formatAsMp3Filename(item.title));
@@ -378,6 +390,8 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     const toastId = "bulk-mp3-zip";
     toast.loading(`Fetching MP3 files (0/${targetItems.length})...`, { id: toastId });
 
+    const { default: JSZip } = await import("jszip");
+    if (!isMountedRef.current) return;
     const zip = new JSZip();
     const usedNames = new Set<string>();
     let ok = 0;
@@ -386,15 +400,16 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
     const concurrency = Math.min(2, targetItems.length);
 
     const worker = async () => {
-      while (cursor < targetItems.length) {
+      while (isMountedRef.current && cursor < targetItems.length) {
         const item = targetItems[cursor++];
         try {
+          const resolvedSource = resolveItemFetchSource(item);
           const { blob } = await fetchMp3Blob({
             query: item.title,
-            url: item.url || undefined,
-            source: resolveItemFetchSource(item),
-            trackId: item.trackId,
-            trackFile: item.trackFile,
+            url: resolveItemFetchUrl(item, resolvedSource),
+            source: resolvedSource,
+            trackId: resolvedSource === item.sourceType || resolvedSource === "auto" ? item.trackId : undefined,
+            trackFile: resolvedSource === item.sourceType || resolvedSource === "auto" ? item.trackFile : undefined,
             fileName: item.title,
           });
           const baseName = formatAsMp3Filename(item.title).replace(/\.mp3$/i, "");
@@ -410,7 +425,9 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
           // Continue with remaining titles
         } finally {
           done++;
-          setBulkProgress({ done, total: targetItems.length, ok });
+          if (isMountedRef.current) {
+            setBulkProgress({ done, total: targetItems.length, ok });
+          }
           toast.loading(`Fetching MP3 files (${done}/${targetItems.length}, ${ok} ready)...`, { id: toastId });
         }
       }
@@ -426,13 +443,18 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
       toast.error("No MP3 files could be fetched for the selected titles.", { id: toastId });
     }
 
-    setIsBulkFetching(false);
+    if (isMountedRef.current) {
+      setIsBulkFetching(false);
+    }
   };
 
   const handleExtract = async () => {
     if (parsedInputStats.validCount === 0) {
       toast.error("Paste at least one supported URL or song title.");
       return;
+    }
+    if (parsedInputStats.unique.length > 50) {
+      toast("Processing the first 50 unique entries (50-line batch limit).");
     }
 
     setIsExtracting(true);
@@ -516,7 +538,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
   const handleExportTxt = () => {
     if (targetItems.length === 0) return;
     const content = targetItems.map((i) => formatDisplayTitle(i.title)).join("\n");
-    triggerBlobDownload(new Blob([content], { type: "text/plain;charset=utf-8" }), `youtube-titles-${Date.now()}.txt`);
+    triggerBlobDownload(new Blob([content], { type: "text/plain;charset=utf-8" }), `sounddock-titles-${Date.now()}.txt`);
     toast.success(`Exported ${targetItems.length} titles to .txt`);
   };
 
@@ -533,7 +555,7 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
         escapeCsvCell(i.url),
       ].join(",")
     );
-    triggerBlobDownload(new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" }), `youtube-titles-${Date.now()}.csv`);
+    triggerBlobDownload(new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" }), `sounddock-titles-${Date.now()}.csv`);
     toast.success(`Exported ${targetItems.length} titles to .csv`);
   };
 
@@ -561,10 +583,10 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
       <div className="bg-white dark:bg-[#151921] border border-zinc-200 dark:border-zinc-800 rounded-xl p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-4">
           <div>
-            <h2 className="font-display text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
+            <h1 className="font-display text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
               <FileText className="w-5 h-5 text-[#E04F26]" />
               Title Fetcher &amp; Multi-Source Audio Lookup
-            </h2>
+            </h1>
             <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
               Paste any mix of channels (up to 1,500 videos ordered by date), playlists, videos, SoundCloud, Audius, Internet Archive, Bandcamp, Mixcloud, Dailymotion, Vimeo, direct <code className="font-mono text-xs text-zinc-700 dark:text-zinc-300">.mp3</code> links, or plain song titles.
             </p>
@@ -810,17 +832,20 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
                       <td className="px-4 py-3">
                         <div className="flex items-start gap-2 min-w-0">
                           <span className="font-medium text-zinc-900 dark:text-zinc-100 break-words">{displayTitle}</span>
-                          {item.url && (
-                            <a
-                              href={item.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-zinc-400 dark:text-zinc-500 hover:text-[#E04F26] shrink-0 mt-0.5"
-                              title="Open source link"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
+                          {(() => {
+                            const safeHref = safeExternalHttpUrl(item.url);
+                            return safeHref ? (
+                              <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-zinc-400 dark:text-zinc-500 hover:text-[#E04F26] shrink-0 mt-0.5"
+                                title="Open source link"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            ) : null;
+                          })()}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap tabular-nums">
@@ -887,7 +912,12 @@ export function TitleExtractor({ onSendToBatch }: TitleExtractorProps) {
 
       {/* Multi-Source Picker Modal */}
       {searchTarget && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSearchTarget(null);
+          }}
+        >
           <div className="bg-white dark:bg-[#151921] rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between gap-3">
               <div className="min-w-0">
